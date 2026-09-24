@@ -153,6 +153,12 @@ TOOL_ROOMS = ("Voxels", "Paint")      # rooms whose tool panel gets the CoatLink
 #: one tool button per room per action, in this order; the file names double as the
 #: button ids and as the scripts the XML points at
 TOOL_ACTIONS = ("CoatLink_Send", "CoatLink_Pull", "CoatLink_Setup")
+
+#: The labels of the *Scripts menu items* - a different thing from the actions above.
+#: 3D-Coat shows a menu item's raw id until that id has a translation of its own, which
+#: is why a correctly declared item can look like a stray line of file name in the
+#: Scripts list instead of a command you would recognise.
+MENU_ITEM_LABELS = ((MENU_ID, "CoatLink: panel"), ("CoatLink_Menu", "CoatLink menu"))
 REOPEN_HINT = "reopen: Scripts > CoatLink"
 
 #: timestamp of the last time the panel was opened, so a double click cannot
@@ -1364,6 +1370,11 @@ def add_translations():
             coat.ui.addTranslation(name, label)
         except Exception:
             pass  # a missing translation is cosmetic; never break registration
+    for menu_id, label in MENU_ITEM_LABELS:
+        try:
+            coat.ui.addTranslation(menu_id, label)
+        except Exception:
+            pass
     for tool_id, (_method, label) in ACTION_LABELS.items():
         try:
             coat.ui.addTranslation(tool_id, label)

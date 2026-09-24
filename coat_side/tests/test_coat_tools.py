@@ -49,6 +49,10 @@ def main():
     for tool_id in ("CoatLink_Send", "CoatLink_Pull", "CoatLink_Setup"):
         path = os.path.join(COAT_SIDE, "%s.py" % tool_id)
         check("%s.py exists" % tool_id, os.path.isfile(path))
+    check("every Scripts menu item has a readable label",
+          all(label.strip() for _id, label in lib.MENU_ITEM_LABELS)
+          and dict(lib.MENU_ITEM_LABELS).get("CoatLink_Menu") == "CoatLink menu",
+          lib.MENU_ITEM_LABELS)
     check("the Qt menu entry file exists",
           os.path.isfile(os.path.join(COAT_SIDE, "CoatLink_Menu.py")))
     check("the ids have labels", set(lib.ACTION_LABELS) ==
