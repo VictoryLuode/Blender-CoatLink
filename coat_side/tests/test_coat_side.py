@@ -629,16 +629,15 @@ def main():
     check("the first run writes the menu file", bridge.register_menu_item() == ["CoatLink.xml"],
           bridge.register_menu_item())
     text = read(menu_xml)
-    check("the file carries one entry per Scripts action",
-          text.count("<ExtraMenuItem>") == 2 and "<MenuPath>Scripts</MenuPath>" in text
+    check("the file carries the panel's entry, in the Scripts menu",
+          text.count("<ExtraMenuItem>") == 1 and "<MenuPath>Scripts</MenuPath>" in text
           and "Windows" not in text,
           text)
-    check("both entries are declared: the panel and the Qt menu",
-          "<MenuItem>CoatLink</MenuItem>" in text and "<MenuItem>CoatLink_Menu</MenuItem>" in text,
-          text)
-    check("and each command points at this copy's own script for it",
-          "script:%s/CoatLink_Setup.py" % where in text
-          and "script:%s/CoatLink_Menu.py" % where in text, text)
+    check("the Qt menu item is left out of it on purpose",
+          "CoatLink_Menu" not in text,
+          "it is inserted at run time; declaring it here as well lists it twice")
+    check("and its command points at this copy's own setup script",
+          "script:%s/CoatLink_Setup.py" % where in text, text)
     check("writing it again changes nothing", bridge.register_menu_item() == [])
 
     # the files coming back is the whole repair path: nothing is reinstalled

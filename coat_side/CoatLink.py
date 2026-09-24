@@ -82,6 +82,12 @@ class CoatLinkExtension(cPy.cCore.cExtension):
                 CoatLinkLib.add_translations()
             except Exception:
                 pass  # cosmetic only: never let a label break startup
+            # The Qt menu item is inserted into the running host, not just declared in
+            # the XML: on this build a declared entry alone does not appear.
+            try:
+                _log(CoatLinkLib.register_menu_entry())
+            except Exception:
+                pass
             _log("%s onStartup (%s)" % (
                 EXTENSION_NAME, "wrote " + ", ".join(added) if added else "files current"))
         except Exception:

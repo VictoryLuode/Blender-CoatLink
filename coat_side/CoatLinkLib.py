@@ -149,10 +149,16 @@ def xml_escape(text):
 
 
 MENU_PATHS = ("Scripts",)  # one entry point, as everywhere else in this project
+#: the menu a runtime insertion lands in - the same place the XML declares
+MENU_PATH = MENU_PATHS[0]
 TOOL_ROOMS = ("Voxels", "Paint")      # rooms whose tool panel gets the CoatLink buttons
 #: one tool button per room per action, in this order; the file names double as the
 #: button ids and as the scripts the XML points at
 TOOL_ACTIONS = ("CoatLink_Send", "CoatLink_Pull", "CoatLink_Setup")
+
+#: The Qt menu's own menu item: the id, the label, and the script 3D-Coat should run.
+MENU_ENTRY_ID = "CoatLink_Menu"
+MENU_ENTRY_LABEL = "CoatLink menu"
 
 #: The labels of the *Scripts menu items* - a different thing from the actions above.
 #: 3D-Coat shows a menu item's raw id until that id has a translation of its own, which
@@ -1362,6 +1368,49 @@ def coat_settings_info():
     return info
 
 
+def menu_entry_script():
+    """The absolute path of the script the Qt menu item should run."""
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), MENU_ENTRY_ID + ".py")
+
+
+def register_menu_entry():
+    """Declare the Qt menu entry to the *running* 3D-Coat, the way CoatMenu does.
+
+    Declaring it in ``ExtraMenuItems/CoatLink.xml`` alone turned out not to be enough
+    on this build: the file is read, and the entry still does not appear.  Inserting it
+    at runtime is the path that is known to work here - it is how CoatMenu gets its
+    entries into the Scripts menu - and 3D-Coat persists every insertion as its own
+    ``ExtraMenuItems/<id>.xml``, so the XML declaration stays as well and this call
+    only fills the gap.
+
+    Order matters: the label goes in first, or the entry appears as a raw id, and the
+    host is asked whether the id is already there, because an id that is listed twice
+    shows up twice in the Scripts menu.
+
+    Never raises, and returns a line for the log: a missing menu item is a nuisance, a
+    startup that raises is a broken extension.
+    """
+    try:
+        import coat
+    except Exception as exc:
+        return "menu entry: no 3D-Coat api (%s)" % exc
+    try:
+        coat.ui.addTranslation(MENU_ENTRY_ID, MENU_ENTRY_LABEL)
+    except Exception as exc:
+        return "menu entry: label failed (%s)" % exc
+    try:
+        if coat.ui.checkIfMenuItemInserted(MENU_ENTRY_ID):
+            return "menu entry: already listed"
+    except Exception as exc:
+        return "menu entry: could not ask the host (%s)" % exc
+    try:
+        coat.ui.insertInMenu(MENU_PATH, MENU_ENTRY_ID, menu_entry_script())
+    except Exception as exc:
+        return "menu entry: insert failed (%s)" % exc
+    log("menu entry %s inserted into %s" % (MENU_ENTRY_ID, MENU_PATH))
+    return "menu entry: inserted"
+
+
 def add_translations():
     """Give the tool buttons readable labels.  3D-Coat shows the raw id until a
     translation exists, so every action calls this when it runs."""
@@ -1412,6 +1461,7 @@ def run_action(tool_id):
     floating message - no window, no dialog."""
     method, label = ACTION_LABELS.get(tool_id, ("", tool_id))
     add_translations()
+    register_menu_entry()     # a click is a good moment to make sure the Qt item is listed
     panel = CoatLinkPanel()
     action = getattr(panel, method, None)
     if action is None:

@@ -166,6 +166,43 @@ check("its action is registered, so Scripts > CoatLink lists it",
 check("and it is not a second tool-strip button",
       "CoatLink_Menu" not in lib.TOOL_ACTIONS, lib.TOOL_ACTIONS)
 
+# --------------------------------------------------------------------------
+# the entry is declared to the *running* host, not only to the XML file
+# --------------------------------------------------------------------------
+
+inserted = []
+COAT.ui.insertInMenu = lambda menu, item, script: inserted.append((menu, item, script))
+COAT.ui.checkIfMenuItemInserted = lambda item: False
+first = lib.register_menu_entry()
+check("the Qt entry is inserted into the Scripts menu",
+      inserted == [("Scripts", "CoatLink_Menu", lib.menu_entry_script())], inserted)
+check("and the script it names is the entry file that shipped next to the library",
+      inserted[0][2].endswith("CoatLink_Menu.py") and os.path.isfile(inserted[0][2]),
+      inserted[0][2])
+check("the call reports itself for the log", "inserted" in first, first)
+
+inserted[:] = []
+COAT.ui.checkIfMenuItemInserted = lambda item: True
+again = lib.register_menu_entry()
+check("nothing is inserted twice - a listed id shows up twice in the Scripts menu",
+      inserted == [] and "already" in again, (inserted, again))
+
+COAT.ui.checkIfMenuItemInserted = lambda item: (_ for _ in ()).throw(RuntimeError("no ui"))
+broken = lib.register_menu_entry()
+check("a host that cannot be asked is reported, never raised",
+      "could not ask" in broken and inserted == [], broken)
+
+inserted[:] = []
+del COAT.ui.insertInMenu
+COAT.ui.checkIfMenuItemInserted = lambda item: False
+missing = lib.register_menu_entry()
+check("and a host that cannot insert is reported too", "insert failed" in missing, missing)
+
+# the XML file and the runtime insertion must not both carry the item
+import CoatLinkMenu as _menu
+check("the XML declares the panel entry only",
+      [entry for entry, _script in _menu.MENU_IDS] == [lib.MENU_ID], _menu.MENU_IDS)
+
 print()
 if FAILURES:
     print("%d FAILED: %s" % (len(FAILURES), FAILURES))

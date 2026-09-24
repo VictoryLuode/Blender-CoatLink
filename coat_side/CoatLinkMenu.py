@@ -46,11 +46,16 @@ MENU_BLOCK = (
     "\t</ExtraMenuItem>\n"
 )
 
-#: The Scripts entries, in declaration order: (menu id, the script it runs).  The script
+#: The Scripts entries this file declares: (menu id, the script it runs).  The script
 #: name is spelled out because the id is *not* the file name - "CoatLink" (the id) runs
 #: CoatLink_Setup.py, and deriving one from the other points the menu at the extension
 #: module instead of at the panel.
-MENU_IDS = ((MENU_ID, "CoatLink_Setup"), ("CoatLink_Menu", "CoatLink_Menu"))
+#:
+#: The Qt menu item is deliberately *not* here: it is inserted at run time by
+#: CoatLinkLib.register_menu_entry(), and 3D-Coat persists that insertion as its own
+#: ExtraMenuItems file.  An id declared here *and* inserted there is listed twice -
+#: CoatMenu hit exactly that, and this file stays clear of it.
+MENU_IDS = ((MENU_ID, "CoatLink_Setup"),)
 
 TOOL_BLOCK = (
     "\t<ExtraMenuItem>\n"
