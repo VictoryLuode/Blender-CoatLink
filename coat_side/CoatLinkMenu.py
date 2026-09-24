@@ -32,15 +32,25 @@ def windows_path(path):
 MENU_HEAD = '<?xml version="1.0" encoding="UTF-8"?>\n<ClassArray.ExtraMenuItem>\n'
 MENU_TAIL = "</ClassArray.ExtraMenuItem>\n"
 
+#: One entry per Scripts-menu action, the panel and the Qt menu.  A script that is
+#: merely *copied into* the extension folder is not listed by 3D-Coat on its own - the
+#: entry has to be declared here, which is why the Qt menu needs this file changed and
+#: not just the folder.
 MENU_BLOCK = (
     "\t<ExtraMenuItem>\n"
     "\t\t<MenuPath>%(path)s</MenuPath>\n"
     "\t\t<MenuItem>%(id)s</MenuItem>\n"
     "\t\t<inRoom></inRoom>\n"
     "\t\t<inSection></inSection>\n"
-    "\t\t<Command>script:%(here)s/CoatLink_Setup.py</Command>\n"
+    "\t\t<Command>script:%(here)s/%(script)s.py</Command>\n"
     "\t</ExtraMenuItem>\n"
 )
+
+#: The Scripts entries, in declaration order: (menu id, the script it runs).  The script
+#: name is spelled out because the id is *not* the file name - "CoatLink" (the id) runs
+#: CoatLink_Setup.py, and deriving one from the other points the menu at the extension
+#: module instead of at the panel.
+MENU_IDS = ((MENU_ID, "CoatLink_Setup"), ("CoatLink_Menu", "CoatLink_Menu"))
 
 TOOL_BLOCK = (
     "\t<ExtraMenuItem>\n"
@@ -133,8 +143,8 @@ def _write_extra(name, text):
 def write_menu_xml():
     """The Scripts and Windows menu entries - one file, read at every start."""
     where = lib.xml_escape(windows_path(here()))
-    blocks = "".join(MENU_BLOCK % {"path": path, "id": MENU_ID, "here": where}
-                     for path in MENU_PATHS)
+    blocks = "".join(MENU_BLOCK % {"path": path, "id": entry, "script": script, "here": where}
+                     for path in MENU_PATHS for entry, script in MENU_IDS)
     return _write_extra(MENU_FILE, MENU_HEAD + blocks + MENU_TAIL)
 
 

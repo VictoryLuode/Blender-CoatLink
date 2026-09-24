@@ -75,6 +75,13 @@ class CoatLinkExtension(cPy.cCore.cExtension):
         try:
             import CoatLinkLib
             added = CoatLinkLib.ensure_launcher()
+            # Labels before anything can be clicked: 3D-Coat shows a menu item's raw id
+            # until a translation exists, and the Qt menu entry only becomes readable
+            # once this has run.
+            try:
+                CoatLinkLib.add_translations()
+            except Exception:
+                pass  # cosmetic only: never let a label break startup
             _log("%s onStartup (%s)" % (
                 EXTENSION_NAME, "wrote " + ", ".join(added) if added else "files current"))
         except Exception:
