@@ -49,8 +49,13 @@ def main():
     for tool_id in ("CoatLink_Send", "CoatLink_Pull", "CoatLink_Setup"):
         path = os.path.join(COAT_SIDE, "%s.py" % tool_id)
         check("%s.py exists" % tool_id, os.path.isfile(path))
+    check("the Qt menu entry file exists",
+          os.path.isfile(os.path.join(COAT_SIDE, "CoatLink_Menu.py")))
     check("the ids have labels", set(lib.ACTION_LABELS) ==
-          {"CoatLink_Send", "CoatLink_Pull", "CoatLink_Setup"}, list(lib.ACTION_LABELS))
+          {"CoatLink_Send", "CoatLink_Pull", "CoatLink_Setup", "CoatLink_Menu"},
+          list(lib.ACTION_LABELS))
+    check("a menu entry is not a tool button",
+          "CoatLink_Menu" not in lib.TOOL_ACTIONS, lib.TOOL_ACTIONS)
     check("every label maps to a real action",
           all(hasattr(lib.CoatLinkPanel, method) for method, _label in lib.ACTION_LABELS.values()),
           lib.ACTION_LABELS)
@@ -141,7 +146,8 @@ def main():
     ids = [entry.findtext("MenuItem") for entry in entries]
     rooms = sorted({entry.findtext("inRoom") for entry in entries})
     sections = {entry.findtext("inSection") for entry in entries}
-    check("the ids match the labelled actions", sorted(set(ids)) == sorted(lib.ACTION_LABELS), sorted(set(ids)))
+    check("the ids match the tool buttons", sorted(set(ids)) == sorted(lib.TOOL_ACTIONS),
+          sorted(set(ids)))
     check("the rooms are the ones we use", rooms == ["Paint", "Voxels"], rooms)
     check("the entries are tool-panel entries (no menu path)",
           all(not (entry.findtext("MenuPath") or "").strip() for entry in entries))

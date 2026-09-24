@@ -1257,6 +1257,7 @@ ACTION_LABELS = {
     "CoatLink_Send": ("SendToBlender", "Export to Blender"),
     "CoatLink_Pull": ("PullFromBlender", "Import from Blender"),
     "CoatLink_Setup": ("OpenPanel", "CoatLink: panel"),
+    "CoatLink_Menu": ("OpenQtMenu", "CoatLink menu"),
 }
 
 
@@ -1680,6 +1681,28 @@ class CoatLinkPanel(object):
             self.RefreshStats()
         except Exception:
             pass
+
+    def OpenQtMenu(self):
+        """Open the Qt front end at the cursor - the same commands, drawn by PySide6.
+
+        The native panel is 3D-Coat's own widget engine, and that engine is where the
+        crash on a redraw comes from (ClassEditorUI.cpp:1443), so this is the way out
+        of that path rather than around it.  The import is deferred and guarded so
+        this module stays importable on a build whose Qt is missing or broken - the
+        menu reports its own failure through log() and the status line.
+
+        The action method lives here, on the panel, and not in the front end: the Qt
+        menu calls what the panel calls, so Export cannot come to mean two things.
+        """
+        try:
+            import CoatLinkQtMenu
+        except Exception as exc:
+            self.status = "Qt menu unavailable: %s: %s" % (type(exc).__name__, exc)
+            log(self.status)
+            return self.status
+        self.status = ("Qt menu opened" if CoatLinkQtMenu.show()
+                       else "Qt menu could not open - see the log")
+        return self.status
 
     def SelectedToVoxel(self):
         """Turn the selected Sculpt Tree volumes into voxel volumes.

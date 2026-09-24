@@ -49,6 +49,8 @@ SCRIPT_FILES = (
     "CoatLink_Send.py",
     "CoatLink_Pull.py",
     "CoatLink_Setup.py",
+    "CoatLink_Menu.py",
+    "CoatLinkQtMenu.py",
 )
 
 ICON_FILES = (
