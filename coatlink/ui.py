@@ -228,6 +228,7 @@ class COATLINK_PT_menu(bpy.types.Panel):
             row = column.row(align=True)
             row.prop(p, "replace_in_place", text="Replace in place")
             row.prop(p, "shader_materials", text="Shaders as materials")
+            column.prop(p, "import_at_cursor", text="Import at cursor")
 
         header, body = layout.panel("coatlink_setup", default_closed=True)
         header.label(text="Setup")

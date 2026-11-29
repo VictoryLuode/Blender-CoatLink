@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+* Add 3D-Coat-side `Replace in place` (off by default) to manual CoatLink imports.
+  Only previously registered leaf objects can be replaced; unregistered names,
+  ambiguous matches and branches are preserved. New imports are validated before
+  old objects are removed. Automatic AppLink replacement remains unavailable
+  until the import callback can reliably identify newly created objects.
+* Add Blender-side `Import at cursor` (off by default): import new objects with
+  their combined bounding-box centre at the 3D cursor, preserving relative
+  positions and leaving existing linked objects untouched. Overrides `Replace in place`.
+* Validation: real Blender 5.2.2 headless OBJ import regression passes; the
+  repository verification and 3D-Coat stand-in-host suites pass. Installation
+  into the user host and a live dual-host round trip are still pending.
+
 ## v0.2.1
 
 * Read exchange signals in UTF-16, UTF-8 with a byte-order mark, or the machine's

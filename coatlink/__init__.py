@@ -128,6 +128,13 @@ class CoatLinkPreferences(bpy.types.AddonPreferences):
                     "scene is touched",
         default=True,
     )
+    import_at_cursor: BoolProperty(
+        name="Import at cursor",
+        description="Import as new objects and move their combined bounding-box centre "
+                    "to the 3D cursor, preserving their relative positions. Overrides "
+                    "Replace in place without moving existing objects",
+        default=False,
+    )
     match_scale: BoolProperty(
         name="Match scale on pull",
         description="Measure the returned model against the sent one and undo a unit mismatch (3D-Coat scene units are not always metres)",

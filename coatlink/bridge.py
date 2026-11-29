@@ -788,7 +788,8 @@ def _object(name):
 
 
 def _import_and_link(context, path):
-    replace = _replace_enabled()
+    at_cursor = bool(getattr(prefs(context), "import_at_cursor", False))
+    replace = _replace_enabled() and not at_cursor
     fmt = transfer.format_from_path(path)
     if not transfer.ensure_module(fmt):
         raise RuntimeError(transfer.missing_reason(fmt) or "%s unavailable" % fmt)
@@ -899,6 +900,20 @@ def _import_and_link(context, path):
             names.append(source.name + (" (replace is off)" if spared else ""))
             if len(matches) > 1:      # not the same thing as "a match we did not take"
                 _log("ambiguous object association for %s; imported separately" % arriving_name)
+    if at_cursor and placements:
+        context.view_layer.update()
+        points = [obj.matrix_world @ Vector(corner)
+                  for obj, _alias in placements for corner in obj.bound_box]
+        centre = Vector([(min(point[i] for point in points)
+                          + max(point[i] for point in points)) / 2.0
+                         for i in range(3)])
+        offset = context.scene.cursor.location - centre
+        matrices = [(obj.name, obj.matrix_world.copy()) for obj, _alias in placements]
+        for name, matrix in matrices:
+            matrix.translation += offset
+            _object(name).matrix_world = matrix
+        context.view_layer.update()
+        names = [name + " (at cursor)" for name in names]
     _apply_shader_materials(path, placements, imported_materials)
     _apply_paint_materials(path, placements, imported_materials)
     return names

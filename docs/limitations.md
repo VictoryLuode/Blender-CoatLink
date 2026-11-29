@@ -85,6 +85,20 @@ so.  The short version is on the [README](../README.md).
   written over.  It is Blender-side only - the 3D-Coat panel has nothing that could act on it -
   and with it off the two corrections that need the object the send came from (`Match scale`,
   and the position a `Send to origin` recorded) have no target to apply to.
+* **Import at cursor** imports new objects even when `Replace in place` is on.
+  The combined world-space bounding-box centre is placed at the 3D cursor;
+  object origins are not changed and relative positions are preserved. Only
+  cursor position is used, not its rotation. Like replacement-off imports,
+  target-dependent scale matching and sent-offset restoration do not apply.
+* **3D-Coat replacement is currently manual-only.** `Replace in place` on that
+  side defaults off and requires the updated Blender sender's queued helper.
+  Objects imported through that manual route acquire an ownership marker on
+  the scene element. Older unregistered objects are not adopted by name.
+  Missing registration APIs, multiple registered matches and nodes with children
+  leave the old objects intact. Automatic AppLink imports cannot yet prove the
+  identity of the newly imported nodes, so they never replace by name. The
+  linked-path registration API and save/reload persistence still require live
+  host verification; the replacement tests use a stand-in host.
 * **A shader travels as its name and its preset's stored values, never as its look.**
   `Shaders as materials` gives each returned object a material named after the 3D-Coat shader it
   was sent with and fills in that preset's own base colour and metallic; everything else stays

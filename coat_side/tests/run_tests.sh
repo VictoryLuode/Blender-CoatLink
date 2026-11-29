@@ -37,6 +37,7 @@ run coat_side/tests/test_coatlink_install.py
 run coat_side/tests/test_coat_install_location.py
 run coat_side/tests/test_scoped_send.py
 run coat_side/tests/test_import_unparent.py
+run coat_side/tests/test_replace_linked.py
 echo "──────────────── install smoke test ────────────────"
 bash coat_side/tests/test_install.sh || failed=1
 echo

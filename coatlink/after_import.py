@@ -25,6 +25,9 @@ from the add-on.
 """
 
 import os
+import json
+import re
+import uuid
 import sys
 import time
 from datetime import datetime
@@ -295,6 +298,117 @@ def voxelize(coat, stem=MODEL_STEM):
     return converted, already, failed
 
 
+LINK_PREFIX = "coatlink://source/"
+
+
+def registered_alias(node):
+    """Ownership is attached to the scene node, never inferred from its name."""
+    try:
+        aliases = []
+        for i in range(node.linkedObjectCount()):
+            path = node.getLinkedPath(i)
+            if path.startswith(LINK_PREFIX):
+                value = json.loads(path[len(LINK_PREFIX):])
+                if isinstance(value, str) and value:
+                    aliases.append(value)
+        return aliases[0] if len(set(aliases)) == 1 else ""
+    except Exception:
+        return ""
+
+
+def register_node(node, alias):
+    if registered_alias(node) == alias:
+        return True
+    try:
+        node.addLinkedPath(LINK_PREFIX + json.dumps(alias, ensure_ascii=True))
+        return registered_alias(node) == alias
+    except Exception:
+        return False
+
+
+def tree_nodes(root, depth=0):
+    if depth > 128:
+        raise RuntimeError("sculpt tree depth limit")
+    found = []
+    for i in range(root.childCount()):
+        child = root.child(i)
+        found.append(child)
+        found.extend(tree_nodes(child, depth + 1))
+    return found
+
+
+def finish_nodes(coat, incoming, model, replace=False):
+    """Remove a registered old leaf only after validating and placing its replacement."""
+    root = coat.Scene.sculptRoot()
+    previous = [node for node in tree_nodes(root) if node not in incoming]
+    notes, obj_names = [], []
+    if str(model).lower().endswith('.obj'):
+        try:
+            with open(model, encoding='utf-8', errors='replace') as handle:
+                obj_names = [line[2:].strip() for line in handle if line.startswith('o ')]
+        except OSError:
+            pass
+    for node in incoming:
+        try:
+            if node.childCount() or node.Volume().getPolycount() <= 0:
+                notes.append("empty or grouped import left untouched")
+                continue
+            alias = node.name()
+            if len(incoming) == 1 and len(obj_names) == 1:
+                alias = obj_names[0]
+            elif obj_names and alias not in obj_names:
+                aliases = [name for name in obj_names
+                           if re.fullmatch(re.escape(name) + r'(?:\.\d{3,}|_copy\d+)', alias)]
+                if len(aliases) != 1:
+                    notes.append("ambiguous imported name; left unregistered: " + alias)
+                    continue
+                alias = aliases[0]
+            if not alias:
+                notes.append("unnamed import left untouched")
+                continue
+            matches = [old for old in previous if registered_alias(old) == alias]
+            if not register_node(node, alias):
+                notes.append("replacement unavailable: host cannot register " + alias)
+                continue
+            node.setVisibility(True)
+            if replace and len(matches) == 1 and matches[0].childCount() == 0:
+                old = matches[0]
+                parent = old.parent()
+                index = next(i for i in range(parent.childCount()) if parent.child(i) == old)
+                node.moveTo(parent, index)
+                if node.parent() != parent:
+                    raise RuntimeError("replacement move failed")
+                old_name = old.name()
+                committed = False
+                try:
+                    old.rename('CoatLink_replace_' + uuid.uuid4().hex)
+                    node.rename(old_name)
+                    if node.name() != old_name:
+                        raise RuntimeError("replacement rename failed")
+                    old.remove()
+                    committed = True
+                finally:
+                    if not committed:
+                        old.rename(old_name)
+                notes.append(alias + " replaced linked object")
+            else:
+                used = {other.name() for other in tree_nodes(root) if other != node}
+                name, suffix = alias, 1
+                while name in used:
+                    name = "%s.%03d" % (alias, suffix)
+                    suffix += 1
+                node.rename(name)
+                if replace and len(matches) > 1:
+                    notes.append(alias + " ambiguous; imported separately")
+                elif replace and matches:
+                    notes.append(alias + " has children; imported separately")
+                else:
+                    notes.append(alias + " imported separately")
+        except Exception as exc:
+            notes.append("replacement not completed; old object retained where possible: %s" % exc)
+    return notes
+
+
 def main():
     mark_started()
     try:
@@ -316,6 +430,15 @@ def main():
     # Best-effort execution evidence; absence cannot prove the helper never ran.
     note("after-import ran: %d moved, %d to voxels, %d already voxel, %d failed"
          % (moved, converted, already, failed))
+    try:
+        with open(os.path.join(os.path.dirname(shared_log_path()), 'CoatLink.json'),
+                  encoding='utf-8') as handle:
+            replace = json.load(handle).get('replace_linked', False) is True
+    except Exception:
+        replace = False
+    if replace:
+        note("automatic linked replacement unavailable: no verified import identity; "
+             "use the CoatLink Import button")
     return moved
 
 

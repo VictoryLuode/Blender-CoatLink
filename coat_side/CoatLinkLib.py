@@ -1007,6 +1007,52 @@ def flatten_imported_group(element):
     return moved
 
 
+def sculpt_snapshot():
+    """Snapshot nodes before an explicit import; failure disables replacement."""
+    try:
+        found = []
+        def walk(node, depth=0):
+            if depth > 128:
+                raise RuntimeError('tree depth limit')
+            found.append(node)
+            for i in range(node.childCount()):
+                walk(node.child(i), depth + 1)
+        walk(coat.Scene.sculptRoot())
+        return found
+    except Exception as exc:
+        log('could not snapshot import identity: %s' % exc)
+        return None
+
+
+def finish_linked_import(root, element, model, replace=False, previous=None):
+    """Use the exact helper Blender queued, shared with the automatic import path.
+
+    Older senders without this helper remain additive: never guess ownership.
+    The node returned by importMesh is the proof of which objects just arrived.
+    """
+    if previous is None or element is None or element in previous:
+        return [], ['linked replacement unavailable: import identity not confirmed']
+    group = element
+    if element.childCount() == 0:
+        parent = element.parent()
+        if parent is not None and parent not in previous:
+            group = parent
+    incoming = ([group.child(i) for i in range(group.childCount())]
+                if group.childCount() else [element])
+    # Only a wrapper known to have been created by this import may be removed.
+    moved = flatten_imported_group(group) if group.childCount() else []
+    try:
+        import runpy
+
+        helper = runpy.run_path(os.path.join(root, 'CoatLink_AfterImport.py'),
+                                run_name='coatlink_manual_import')
+        finish = helper['finish_nodes']
+    except Exception as exc:
+        log("linked replacement unavailable; import stays additive: %s" % exc)
+        return moved, ["linked replacement unavailable"]
+    return moved, finish(coat, incoming, model, replace=replace)
+
+
 def send_scope():
     """Which part of the scene Send hands over - "selected" unless changed."""
     value = str(load_state().get(SEND_SCOPE_KEY, "selected")).lower()
@@ -1356,6 +1402,7 @@ PANEL_LABELS = {
     "StartBlender": "Start Blender",
     "RemoveLauncher": "Remove tool buttons",
     "SelectedToVoxel": "Selected To Voxel",
+    "ReplaceInPlace": "Replace in place",
 }
 
 ACTION_LABELS = {
@@ -1591,12 +1638,14 @@ class CoatLinkPanel(object):
         self.ReductionPercent = reduction_percent()
         self.ExportType = KINDS.index(export_kind())
         self.SendScope = SEND_SCOPES.index(send_scope())
+        self.ReplaceInPlace = load_state().get('replace_linked', False) is True
         self.SizeLabel = "Size: -"
         #: queue state, recomputed only by explicit actions (disk I/O)
         self.QueueLabel = ""
         #: how much of the tree is still surface, recomputed by RefreshStats only
         self.ModeLabel = ""
-        self._saved_controls = (self.ReductionPercent, self.ExportType, self.SendScope)
+        self._saved_controls = (self.ReductionPercent, self.ExportType, self.SendScope,
+                                self.ReplaceInPlace)
         self.refresh_detail()
         self.refresh_stats()
 
@@ -1630,6 +1679,7 @@ class CoatLinkPanel(object):
         items.append("---")
         items.append("#Import options")
         items.append("[1]")
+        items.append("ReplaceInPlace")
         items.append("SelectedToVoxel")
         items.append("---")
         items.append("#Setup")
@@ -1679,10 +1729,12 @@ class CoatLinkPanel(object):
 
     def process(self):
         """No host queries or disk reads per frame. Persist actual edits only."""
-        current = (self.ReductionPercent, self.ExportType, self.SendScope)
+        current = (self.ReductionPercent, self.ExportType, self.SendScope,
+                   self.ReplaceInPlace)
         if current == self._saved_controls:
             return False
-        values = {REDUCTION_KEY: max(0, min(100, int(self.ReductionPercent)))}
+        values = {REDUCTION_KEY: max(0, min(100, int(self.ReductionPercent))),
+                  'replace_linked': bool(self.ReplaceInPlace)}
         kind = int(self.ExportType)
         if 0 <= kind < len(KINDS):
             values[KIND_KEY] = KINDS[kind]
@@ -2009,13 +2061,17 @@ class CoatLinkPanel(object):
             return
 
         root, model = candidates[0]
+        previous = sculpt_snapshot()
         try:
             receipt_version = receipts.fingerprint(model)
             element = coat.Scene.importMesh(model)
         except Exception as exc:
             self._report("Import failed: %s" % exc, os.path.basename(model))
             return
-        unparented = flatten_imported_group(element)
+        unparented, replacement_notes = finish_linked_import(
+            root, element, model, replace=bool(self.ReplaceInPlace), previous=previous)
+        for message in replacement_notes:
+            log(message)
         consumed = consume_import(root, model)
         name = _element_name(element) or os.path.basename(model)
         if element is not None:
@@ -2023,6 +2079,8 @@ class CoatLinkPanel(object):
         note = "%s | %s" % ("queue file consumed" if consumed else "queue file left alone",
                             "unparented %d object(s)" % len(unparented) if unparented
                             else "no import group to unparent")
+        if replacement_notes:
+            note += " | " + "; ".join(replacement_notes)
         self._report("Imported %s from %s" % (name, os.path.basename(model)), note)
 
     def OpenPanel(self):

@@ -276,7 +276,7 @@ def main():
           section_items["coatlink_send_options"][:4])
     check("the Import options section holds exactly the switches a return follows",
           [item[1] for item in section_items["coatlink_return"] if item[0] == "prop"]
-          == ["auto_pull", "strip_materials", "replace_in_place", "shader_materials"],
+          == ["auto_pull", "strip_materials", "replace_in_place", "shader_materials", "import_at_cursor"],
           section_items["coatlink_return"])
     check("under it the scope, then the import mode",
           drawn.index(("prop", "scope", "Export range")) < drawn.index(("prop", "mode", "Import as")),

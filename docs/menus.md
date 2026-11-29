@@ -15,7 +15,7 @@ text is not cut off.
 | The menu | the popover inside that button | the panel opened from the tool strip |
 | Actions | the opening row: `Export`, `Import` | the opening row: `Export`, `Import` |
 | Options | under **Export options**: `Export range`, `Import as` (voxel by default), `Send to origin`, `Remesh on send`, `Voxel size`, `Adaptivity` | the same export-range droplist first, then the reduction percentage - nothing else, because this half hands out what the scene already holds, so where the model lands is the sending side's business |
-| Import | under **Import options**: `Auto receive`, `Without materials`, `Replace in place`, `Shaders as materials` | under **Import options**: `Selected To Voxel`.  Shaders as materials?  Nothing of the sort exists here - what came back is what this action is about: it converts the volumes you selected (and their children) to voxels, which is the one thing 3D-Coat does to a model after Blender hands it over |
+| Import | under **Import options**: `Auto receive`, `Without materials`, `Replace in place`, `Shaders as materials`, `Import at cursor` | under **Import options**: `Replace in place` (manual imports only), `Selected To Voxel`. No shader-to-material conversion on this side |
 | Below that | under **Setup**: `Axis`, `Scale (0 = auto)`, `Match scale`, `Modifiers`, `Skip dialogs`, `Detect`, `Open folder`, `Start 3D-Coat`, `Force re-read`, `Unlink selected`.  Under **Status**: the readout and `Copy details` | under **Setup**: `Detect`, `Open folder`, `Start Blender`, `Remove tool buttons`.  Under **Status**: everything about the objects (size, face count, voxel-or-surface, how much of the tree is still surface), then the last action, `Copy details`, and the queue line while something is waiting |
 | Source | `coatlink/` - Blender add-on, 8 files | `coat_side/CoatLinkLib.py` + three entry scripts + two XML files |
 
@@ -55,6 +55,8 @@ order; folding is not what makes them the same, the words and the order are.
 | Replace in place | On by default: a return takes the place of the object the send came from - same name, materials and position, new geometry.  Off, it arrives as an object of its own and nothing already in the scene is written over |
 | Shaders as materials | On by default: give each returning object a material named after the 3D-Coat shader it was sent with, filled in from that shader preset's own stored values.  The look cannot come with it - a sculpt shader is 3D-Coat's display shading - and a material you made yourself is never written over |
 | Without materials | A pulled model arrives as bare geometry |
+| Import at cursor | Off by default. Imports new objects and moves their combined bounding-box centre to the 3D cursor, preserving relative positions. Overrides Replace in place; existing objects are untouched. Blender-side only |
+| Replace in place (3D-Coat) | Off by default, in Import options. Applies to the manual CoatLink Import action using a helper from the updated Blender sender. Only an unambiguous registered leaf may be replaced; unrelated same-named objects and branches stay. Automatic AppLink replacement is not yet supported |
 | Axis / Scale | Read from 3D-Coat, or forced |
 | Match scale | Keep the recorded size when a pulled model comes back at another size |
 | Modifiers | Export evaluated meshes |
