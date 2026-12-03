@@ -106,7 +106,9 @@ def _documents_bases():
         if docs:
             bases.append(docs)
     bases.append(os.path.join(home, "Documents"))
-    if platform.system() not in ("Windows", "Darwin"):
+    if platform.system() == "Darwin":
+        bases.insert(0, home)
+    elif platform.system() != "Windows":
         bases = [home]
     return [os.path.normpath(base) for base in dict.fromkeys(bases)]
 
@@ -180,6 +182,9 @@ def resolve_exchange(configured=""):
     """
     if configured:
         return os.path.normpath(configured)
+    if platform.system() == "Darwin":
+        shared = [os.path.join(base, "AppLinks", "3D-Coat", "Exchange") for base in _documents_bases()]
+        return next((root for root in shared if os.path.isdir(root)), shared[0])
     existing = _existing(_candidate_exchange_folders())
     return existing[0] if existing else _candidate_exchange_folders()[0]
 
@@ -188,6 +193,8 @@ def detect_exchange(configured=""):
     """Best guess for "where is 3D-Coat's exchange folder right now"."""
     if configured and os.path.isdir(configured):
         return os.path.normpath(configured)
+    if platform.system() == "Darwin":
+        return resolve_exchange()
     existing = _existing(_candidate_exchange_folders())
     if existing:
         return existing[0]
@@ -595,6 +602,13 @@ def find_coat_executable():
     not under Program Files at all (a folder of your own, another drive), then
     the Program Files folders this system spells, then every drive.
     """
+    if platform.system() == "Darwin":
+        bundles = []
+        for root in ("/Applications", os.path.expanduser("~/Applications")):
+            for prefix in ("3DCoat", "3D-Coat"):
+                for pattern in (prefix + "*.app", prefix + "*/" + prefix + "*.app"):
+                    bundles.extend(glob.glob(os.path.join(root, pattern)))
+        return max((p for p in bundles if os.path.isdir(p)), default="")
     roots = list(registered_install_dirs())
     for name in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"):
         value = os.environ.get(name)

@@ -56,4 +56,4 @@ ARGS=()
 
 INSTALLER="$REPO/coat_side/CoatLinkInstall.py"
 INSTALLER="$(winpath "$INSTALLER")"
-exec "$PYTHON" "$INSTALLER" "${ARGS[@]}" "${@:3}"
+exec "$PYTHON" "$INSTALLER" ${ARGS[@]+"${ARGS[@]}"} "${@:3}"

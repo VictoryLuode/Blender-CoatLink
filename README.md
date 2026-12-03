@@ -57,6 +57,15 @@ buttons at the end of the Voxels and Paint tool lists.
 Nothing is written outside 3D-Coat's user folder, and the tool buttons take 3D-Coat's default icon:
 deliberate, because a button icon would mean writing into `C:\Program Files`.
 
+### macOS installation from a checkout
+
+Open Blender and 3D-Coat once to create their user folders, then run
+`bash install.sh` in the checkout with Python 3 available. Enable CoatLink in
+Blender Preferences, restart 3D-Coat, and press **Detect** in Blender.
+Both sides look for `~/AppLinks/3D-Coat/Exchange` first.
+
+### Windows installation from a checkout
+
 Prefer a command, or working from a checkout?  `install.cmd`, `./install.sh`
 (git-bash/MSYS/WSL) and `.\install.ps1` (PowerShell, both halves) run the same installer and put
 the 3D-Coat half exactly where the package would.  Both folders are worked out on the spot,
@@ -150,7 +159,7 @@ from the official AppLink: [docs/protocol.md](docs/protocol.md).
 ## Requirements
 
 Blender 4.2+ (developed on 5.2 LTS) · 3D-Coat **2025.12 or newer** (tested against 2025 and
-2026) · **Windows** - the installers, the exchange layout and both test suites assume it.
+2026) · **Windows** or **macOS** (experimental, pending a native round-trip test).
 The unparenting step after an import - 3D-Coat runs the script the add-on drops beside the job -
 needs 3D-Coat 2025.12, so older builds are not supported; 3D-Coat 2026 keeps its own Python and
 user data in versioned folders and both halves look those up rather than assuming a name.

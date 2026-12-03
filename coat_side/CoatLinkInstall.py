@@ -218,6 +218,8 @@ def documents_dir():
     shell = shell_documents()
     if shell:
         candidates.append(shell)
+    if sys.platform == "darwin":
+        candidates.append(home)
     candidates.append(home / "Documents")
     for var in ("OneDrive", "OneDriveCommercial", "OneDriveConsumer"):
         base = os.environ.get(var)

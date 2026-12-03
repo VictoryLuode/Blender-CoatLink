@@ -102,6 +102,8 @@ def documents_folder():
     override = os.environ.get("COATLINK_DOCS")
     if override:
         return override
+    if sys.platform == "darwin":
+        return os.path.expanduser("~")
     try:
         import ctypes
 
