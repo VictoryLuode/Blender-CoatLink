@@ -117,10 +117,7 @@ so.  The short version is on the [README](../README.md).
 * **Try bringing 3D-Coat forward if a job is waiting.**  Background pause messages were observed
   while troubleshooting, but foreground-only polling is not established for every build.  The
   Send hint checks whether the process runs, not which window is active.
-* **Windows-oriented installers.**  Both installers and the test scripts assume Windows paths
-  (`cygpath`, `%APPDATA%`), and this release is Windows only: the exchange layout and both
-  test suites assume it too, so nothing here claims another platform works.  The code that
-  looks like it might (`xdg-open`, `~/AppLinks/…`) is untested and not supported.
+* **macOS support is experimental.** A send and return between the two running macOS applications still needs verification.
 * **The job file `import.txt` is shared with 3D-Coat's official Blender AppLink.**  Only one
   such file exists at the exchange root and 3D-Coat polls it there, so the official add-on
   queues its jobs in the same file (its own source writes the model path first).  Both can be

@@ -138,7 +138,14 @@ class COATLINK_OT_launch(bpy.types.Operator):
         if not exe:
             self.report({"ERROR"}, "3D-Coat executable not found")
             return {"CANCELLED"}
-        subprocess.Popen([exe], cwd=os.path.dirname(exe))
+        try:
+            if exe.endswith(".app"):
+                subprocess.Popen(["/usr/bin/open", "-a", exe])
+            else:
+                subprocess.Popen([exe], cwd=os.path.dirname(exe))
+        except OSError as exc:
+            self.report({"ERROR"}, str(exc))
+            return {"CANCELLED"}
         self.report({"INFO"}, "Launched %s" % exe)
         return {"FINISHED"}
 

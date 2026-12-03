@@ -240,6 +240,8 @@ def documents_bases():
     if shell:
         bases.append(shell)
     bases.append(os.path.join(os.path.expanduser("~"), "Documents"))
+    if sys.platform == "darwin":
+        bases.insert(0, os.path.expanduser("~"))
     seen = set()
     unique = []
     for base in bases:
@@ -295,6 +297,9 @@ def exchange_roots():
 
 
 def primary_root():
+    if sys.platform == "darwin":
+        shared = [os.path.join(base, "AppLinks", "3D-Coat", "Exchange") for base in documents_bases()]
+        return next((root for root in shared if os.path.isdir(root)), shared[0])
     roots = exchange_roots()
     return roots[0] if roots else ""
 
@@ -1714,10 +1719,13 @@ class CoatLinkPanel(object):
                             getattr(self, "StatsLabel", "Statistics not refreshed"),
                             self.ModeLabel))
         try:
-            if sys.platform != "win32":
-                raise RuntimeError("clipboard copying is currently available on Windows only")
-            subprocess.run(["clip.exe"], input=report.encode("utf-16"),
-                           check=True, timeout=5, creationflags=subprocess.CREATE_NO_WINDOW)
+            if sys.platform == "darwin":
+                subprocess.run(["/usr/bin/pbcopy"], input=report.encode("utf-8"), check=True, timeout=5)
+            elif sys.platform == "win32":
+                subprocess.run(["clip.exe"], input=report.encode("utf-16"),
+                               check=True, timeout=5, creationflags=subprocess.CREATE_NO_WINDOW)
+            else:
+                raise RuntimeError("clipboard copying is unavailable on this platform")
         except Exception as exc:
             self._report("Could not copy details: %s" % exc, "Use the CoatLink log instead")
             return
@@ -2121,6 +2129,13 @@ class CoatLinkPanel(object):
             self._report("Could not open the folder: %s" % exc, folder)
 
     def StartBlender(self):
+        if sys.platform == "darwin":
+            try:
+                subprocess.run(["/usr/bin/open", "-a", "Blender"], check=True)
+                self._report("Started Blender", "Blender.app")
+            except (OSError, subprocess.CalledProcessError) as exc:
+                self._report("Could not start Blender: %s" % exc, "Start Blender manually")
+            return
         exe = find_blender_executable()
         if not exe:
             self._report("Blender not found", "install Blender or start it manually")

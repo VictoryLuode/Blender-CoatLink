@@ -73,6 +73,21 @@ def main():
     check("add-on enables", "FINISHED" in enabled, enabled)
     from coatlink import applink, bridge, transfer, watcher
 
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as mac_home:
+        shared = os.path.join(mac_home, "AppLinks", "3D-Coat", "Exchange")
+        os.makedirs(os.path.join(mac_home, "3DCoat2026", "Exchange"))
+        with (patch.object(applink.platform, "system", return_value="Darwin"),
+              patch.object(os.path, "expanduser", return_value=mac_home)):
+            check("macOS uses the home AppLink even before its first send",
+                  applink.detect_exchange() == shared)
+            legacy = os.path.join(mac_home, "Documents", "AppLinks", "3D-Coat", "Exchange")
+            os.makedirs(legacy)
+            check("macOS finds an existing Documents AppLink", applink.resolve_exchange() == legacy)
+            os.makedirs(shared)
+            check("macOS prefers the home AppLink when both exist", applink.resolve_exchange() == shared)
+
+
     # The version lives in two places: the CHANGELOG heading (what package.sh names the
     # download after) and bl_info (what Blender shows).  Bumping one and not the other
     # ships a file whose name is a lie, so they are compared here.  The 3D-Coat half

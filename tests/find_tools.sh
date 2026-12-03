@@ -87,6 +87,17 @@ find_blender_addons() {
     local had_nullglob=0
     if shopt -q nullglob; then had_nullglob=1; fi
     shopt -s nullglob
+    if [[ "$(uname -s)" == Darwin ]]; then
+        local mac_root="${BLENDER_CONFIG_DIR:-$HOME/Library/Application Support/Blender}"
+        local version dir
+        version="$(for dir in "$mac_root"/*; do
+            [ -d "$dir" ] && basename "$dir"
+        done | awk '/^[0-9]+\.[0-9]+$/' | sort -t. -k1,1n -k2,2n | tail -1)"
+        if [ "$had_nullglob" -eq 0 ]; then shopt -u nullglob; fi
+        [ -n "$version" ] || return 1
+        printf '%s\n' "$mac_root/$version/scripts/addons"
+        return
+    fi
     local root="${BLENDER_CONFIG_DIR:-$HOME/AppData/Roaming/Blender Foundation/Blender}"
     local -a group=( "$root"/*/scripts/addons )
     if [ "$had_nullglob" -eq 0 ]; then shopt -u nullglob; fi
@@ -137,6 +148,10 @@ find_coat_dir() {
 find_coat_scripts() {
     if [ -n "${COAT_SCRIPTS_DIR:-}" ]; then
         printf '%s\n' "$COAT_SCRIPTS_DIR"
+        return 0
+    fi
+    if [[ "$(uname -s)" == Darwin ]]; then
+        # Let the Python installer choose the active version under home or Documents.
         return 0
     fi
     for base in "$HOME/Documents" "$HOME/OneDrive/Documents"; do
