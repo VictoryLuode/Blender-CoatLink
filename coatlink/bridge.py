@@ -281,6 +281,8 @@ def detail_lines(context=None):
         lines.append("Also watching: %s" % applink.app_folder(extra))
     target = STATE["target"]
     lines.append("Target object: %s" % (target["object"] if target else "none"))
+    if STATE.get("last_export_scale"):
+        lines.append(STATE["last_export_scale"])
     seen = after_import_seen(roots)
     if seen is True:
         lines.append("After-import step: 3D-Coat ran it")
@@ -441,7 +443,7 @@ def send(context):
                     modifier.show_viewport = False
                     modifier.show_render = False
             bpy.context.view_layer.update()
-        remeshed = (add_remesh(objects, getattr(p, "remesh_voxel", 0.0),
+        remeshed = (add_remesh(objects, 0.0 if p.auto_voxel_size else p.manual_voxel_size,
                                getattr(p, "remesh_adaptivity", 0.0))
                     if p.remesh else 0)
         if origin is not None and origin.length > 0.0:
@@ -485,6 +487,7 @@ def send(context):
         _set_sent_offset(obj, origin)
 
     STATE["target"] = {"object": active.name, "file": out_path, "diagonal": _diagonal(objects[0])}
+    STATE["last_export_scale"] = "Last export: x%s (%s)" % (_trim(scale), scale_from)
     STATE["last_send"] = time.time()
     for candidate in applink.signal_files(roots):
         STATE["seen"].pop(candidate, None)

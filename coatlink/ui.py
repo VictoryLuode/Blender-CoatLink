@@ -185,7 +185,7 @@ class COATLINK_PT_menu(bpy.types.Panel):
     bl_label = "CoatLink"
     bl_space_type = "TOPBAR"
     bl_region_type = "HEADER"
-    bl_ui_units_x = 18
+    bl_ui_units_x = 22
 
     def draw(self, context):
         layout = self.layout
@@ -215,12 +215,14 @@ class COATLINK_PT_menu(bpy.types.Panel):
             column.prop(p, "mode", text="Import as")
             column.prop(p, "send_origin", text="Send to origin")
             column.prop(p, "remesh", text="Remesh on send")
-            # The box frames the remesh settings themselves - they are one idea, and
-            # they grey out as a block while the switch right above them is off.
-            box = column.box()
-            settings = box.column(align=True)
+            settings = column.row(align=True)
             settings.enabled = p.remesh     # always drawn, greyed when it does nothing
-            settings.prop(p, "remesh_voxel", text="Voxel size (0 = auto)")
+            auto = settings.row(align=True)
+            auto.ui_units_x = 3
+            auto.prop(p, "auto_voxel_size", text="Auto")
+            size = settings.row(align=True)
+            size.active = not p.auto_voxel_size
+            size.prop(p, "manual_voxel_size", text="Voxel size")
             settings.prop(p, "remesh_adaptivity", text="Adaptivity")
 
         header, body = layout.panel("coatlink_return", default_closed=False)
@@ -233,7 +235,9 @@ class COATLINK_PT_menu(bpy.types.Panel):
             # Two switches to a line: these two are what a return does to the scene, and
             # "Replace in place" is the one of them that can write over a model by name.
             row = column.row(align=True)
-            row.prop(p, "replace_in_place", text="Replace in place")
+            replace = row.row(align=True)
+            replace.active = not p.import_at_cursor
+            replace.prop(p, "replace_in_place", text="Replace in place")
             row.prop(p, "shader_materials", text="Shaders as materials")
             column.prop(p, "import_at_cursor", text="Import at cursor")
 
@@ -243,8 +247,8 @@ class COATLINK_PT_menu(bpy.types.Panel):
             column = body.column(align=True)
             column.prop(p, "axis_mode", text="Axis")
             row = column.row(align=True)
-            row.prop(p, "coat_scale", text="Scale (0 = auto)")
-            row.prop(p, "match_scale", text="Match scale")
+            row.prop(p, "coat_scale", text="Export scale (0 = auto)")
+            column.prop(p, "match_scale", text="Match scale on import")
             row = column.row(align=True)
             row.prop(p, "apply_modifiers", text="Modifiers")
             row.prop(p, "skip_dialogs", text="Skip dialogs")
@@ -263,7 +267,12 @@ class COATLINK_PT_menu(bpy.types.Panel):
         if body:
             column = body.column(align=True)
             for line in status_lines(bridge.status(context)):
-                column.label(text=line or " ")
+                if line:
+                    column.label(text=line)
+            last_scale = bridge.STATE.get("last_export_scale")
+            if last_scale:
+                for line in textwrap.wrap(last_scale, width=44):
+                    column.label(text=line)
             column.operator("coatlink.copy_details", text="Copy details", icon="COPYDOWN")
 
 
@@ -280,19 +289,11 @@ CLASSES = (
 
 
 def topbar_drawer(self, context):
-    """Draw the top-bar entry: one button, drawn the way the buttons next to it are.
+    """Anchor the controls to the top-bar button."""
+    if context.region.alignment == "RIGHT":
+        self.layout.row(align=True).popover(panel=POPOVER_ID, text="CoatLink")
 
-    `row.popover(...)` would paint it with the flat header widget - an outline with no
-    fill - so it reads as a different kind of control next to Blender's own buttons.
-    An operator gets the normal, filled button, and `wm.call_panel` opens the very same
-    panel; `keep_open` keeps it up while you use it, like a popover does.
-    """
-    if context.region.alignment != "RIGHT":
-        return
-    row = self.layout.row(align=True)
-    button = row.operator("wm.call_panel", text="CoatLink", icon="COLLAPSEMENU")
-    button.name = POPOVER_ID
-    button.keep_open = True
+
 
 
 def _header_hook():

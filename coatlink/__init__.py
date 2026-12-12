@@ -54,12 +54,24 @@ class CoatLinkPreferences(bpy.types.AddonPreferences):
         description="Voxel-remesh what is exported; the meshes in the scene are left alone",
         default=True,
     )
+    # Older preferences encode automatic sizing as zero. Keep the RNA field
+    # readable so both defaults can follow the user's original setting.
     remesh_voxel: FloatProperty(
         name="Voxel size",
         description="Voxel size for that remesh; 0 picks one from the object's size",
         default=0.0,
         min=0.0,
         subtype="DISTANCE",
+    )
+    auto_voxel_size: BoolProperty(
+        name="Auto voxel size",
+        description="Calculate the voxel size separately for each exported object",
+        default=True,
+    )
+    manual_voxel_size: FloatProperty(
+        name="Voxel size",
+        description="Voxel size used when automatic sizing is off",
+        default=0.1, min=0.000001, precision=4, subtype="DISTANCE",
     )
     remesh_adaptivity: FloatProperty(
         name="Adaptivity",
@@ -156,8 +168,21 @@ class CoatLinkPreferences(bpy.types.AddonPreferences):
         layout.label(text="Other settings are in the top-bar CoatLink menu.", icon="INFO")
 
 
+def migrate_voxel_preferences():
+    addon = bpy.context.preferences.addons.get(__package__)
+    if addon:
+        p = addon.preferences
+        if p.remesh_voxel > 0:
+            if not p.is_property_set("auto_voxel_size"):
+                p.auto_voxel_size = False
+            if not p.is_property_set("manual_voxel_size"):
+                p.manual_voxel_size = p.remesh_voxel
+            p.property_unset("remesh_voxel")
+
+
 def register():
     bpy.utils.register_class(CoatLinkPreferences)
+    migrate_voxel_preferences()
     ui.register()
     bpy.types.Object.coatlink_file = StringProperty(
         name="CoatLink file",

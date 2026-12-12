@@ -120,8 +120,8 @@ def main():
     prefs = bpy.context.preferences.addons["coatlink"].preferences
     check("preferences reachable", prefs is not None)
     check("a send remeshes out of the box", prefs.remesh is True, prefs.remesh)
-    check("with the voxel size left to the add-on", prefs.remesh_voxel == 0.0,
-          prefs.remesh_voxel)
+    check("with the voxel size left to the add-on", prefs.auto_voxel_size and prefs.manual_voxel_size > 0,
+          prefs.manual_voxel_size)
     check("and adaptivity off", prefs.remesh_adaptivity == 0.0, prefs.remesh_adaptivity)
     prefs.remesh = False        # its own section turns it back on when it gets there
     check("menu panel registered", hasattr(bpy.types, "COATLINK_PT_menu"))
@@ -136,26 +136,11 @@ def main():
         check("button hooked into the top bar",
               coat_ui.HOOK_INSTALLED and callable(coat_ui.topbar_drawer))
 
-        # the bar itself: one button, drawn as an operator so it is filled like the
-        # buttons beside it (a popover gets the flat header widget instead)
         entries = []
-
-        class _Props(object):
-            """What row.operator() hands back: name/keep_open are set on the result."""
-            name = None
-            keep_open = None
 
         class _Row(object):
             def popover(self, **kwargs):
                 entries.append(("popover", kwargs.get("panel"), kwargs.get("text"), kwargs.get("icon")))
-
-            def operator(self, idname, **kwargs):
-                props = _Props()
-                entries.append(("operator", idname, kwargs.get("text"), kwargs.get("icon"), props))
-                return props
-
-            def prop(self, owner, name, **kwargs):
-                entries.append(("prop", name, kwargs.get("text"), kwargs.get("toggle")))
 
         class _Layout(object):
             def row(self, align=False):
@@ -169,12 +154,8 @@ def main():
                                     "preferences": bpy.context.preferences})()
 
         coat_ui.topbar_drawer(_Self(), _context("RIGHT"))
-        check("the top bar draws the settings menu as a filled button, not a flat popover",
-              len(entries) == 1 and entries[0][:4] == ("operator", "wm.call_panel", "CoatLink", "COLLAPSEMENU"),
-              entries)
-        check("and it opens the panel, staying up while it is used",
-              entries[0][4].name == coat_ui.POPOVER_ID and entries[0][4].keep_open is True,
-              (entries[0][4].name, entries[0][4].keep_open))
+        check("the settings drop down from the top-bar button",
+              entries == [("popover", coat_ui.POPOVER_ID, "CoatLink", None)], entries)
         check("the bar holds nothing else: everything is inside that menu",
               len(entries) == 1, entries)
         check("the bar adds nothing on the left side", (coat_ui.topbar_drawer(_Self(), _context("LEFT")),
@@ -334,19 +315,17 @@ def main():
           [drawn[index + 1][1] for index, item in enumerate(drawn) if item[0] == "panel"]
           == ["Export options", "Import options", "Setup", "Status"],
           [item for item in drawn if item[0] == "panel"])
-    check("only the remesh settings are framed, so no section is boxed",
-          [item for item in drawn if item[0] == "box"] == [("box", None)]
-          and boxed_labels == [], boxed_labels)
-    check("the remesh switch sits on its own line, above the box it greys out",
+    check("remesh parameters use native fields without an outer box",
+          ("box", None) not in drawn)
+    check("voxel size and adaptivity follow the remesh switch",
           drawn.index(("prop", "remesh", "Remesh on send"))
-          < drawn.index(("box", None))
-          < drawn.index(("prop", "remesh_voxel", "Voxel size (0 = auto)")), drawn[:16])
+          < drawn.index(("prop", "auto_voxel_size", "Auto"))
+          < drawn.index(("prop", "manual_voxel_size", "Voxel size"))
+          < drawn.index(("prop", "remesh_adaptivity", "Adaptivity")))
     check("Status is a section like the others, with the readout under it",
           drawn.index(("label", "Status")) < drawn.index(("operator", "coatlink.copy_details", "Copy details")),
           drawn[-6:])
     props = [item[1] for item in drawn if item[0] == "prop"]
-    check("the remesh settings are framed as one group", ("box", None) in drawn,
-          [item for item in drawn if item[0] == "box"])
     for name in ("axis_mode", "coat_scale", "match_scale", "apply_modifiers", "skip_dialogs"):
         check("the setting '%s' lives in the Setup section" % name,
               name in [item[1] for item in section_items["coatlink_setup"] if item[0] == "prop"],
@@ -720,7 +699,8 @@ def main():
     # Remesh does not override the user's disabled Modifiers option.
     saved_apply = prefs.apply_modifiers
     prefs.apply_modifiers = False
-    prefs.remesh_voxel = 0.1
+    prefs.auto_voxel_size = False
+    prefs.manual_voxel_size = 0.1
     bridge.send(bpy.context)
     remesh_only = vertex_count(out_path)
     user_subsurf = cube.modifiers.new("Disabled for export", "SUBSURF")
@@ -749,7 +729,7 @@ def main():
           and not any(m.type == "REMESH" for m in cube.modifiers))
     cube.modifiers.remove(user_subsurf)
     prefs.apply_modifiers = saved_apply
-    prefs.remesh_voxel = 0.0
+    prefs.auto_voxel_size = True
 
     # a modifier the user put there is theirs: it survives, and only ours is removed
     mine = cube.modifiers.new("Mine", "SUBSURF")
@@ -777,7 +757,8 @@ def main():
     bpy.data.objects.remove(probe)
 
     # and it reaches the export: adaptivity never adds vertices, it removes them
-    prefs.remesh_voxel = 0.02
+    prefs.auto_voxel_size = False
+    prefs.manual_voxel_size = 0.02
     bridge.send(bpy.context)
     plain_remesh = vertex_count(out_path)
     prefs.remesh_adaptivity = 0.5
@@ -788,15 +769,16 @@ def main():
     prefs.remesh_adaptivity = 0.0
 
     # the voxel size is honoured: coarse is coarser than fine
-    prefs.remesh_voxel = 0.5
+    prefs.manual_voxel_size = 0.5
     bridge.send(bpy.context)
     coarse = vertex_count(out_path)
-    prefs.remesh_voxel = 0.02
+    prefs.auto_voxel_size = False
+    prefs.manual_voxel_size = 0.02
     bridge.send(bpy.context)
     fine = vertex_count(out_path)
     check("a coarse voxel size exports fewer vertices than a fine one", coarse < fine,
           (coarse, fine))
-    prefs.remesh_voxel = 0.0
+    prefs.auto_voxel_size = True
 
     prefs.remesh = False
     bridge.send(bpy.context)
