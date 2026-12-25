@@ -63,6 +63,7 @@ class CoatLinkExtension(cPy.cCore.cExtension):
 
     def __init__(self):
         cPy.cCore.cExtension.__init__(self)
+        self._menu_attempts = 0
         _log("%s extension created (source: %s)" % (EXTENSION_NAME, _HERE))
 
     def onStartup(self):
@@ -75,10 +76,41 @@ class CoatLinkExtension(cPy.cCore.cExtension):
         try:
             import CoatLinkLib
             added = CoatLinkLib.ensure_launcher()
+            self._menu_attempts = 1
+            CoatLinkLib.coat_settings_info()
             _log("%s onStartup (%s)" % (
                 EXTENSION_NAME, "wrote " + ", ".join(added) if added else "files current"))
         except Exception:
             _log("%s onStartup failed" % EXTENSION_NAME, exc=True)
+
+    def _refresh(self, retry=False):
+        try:
+            import CoatLinkLib as lib
+            if retry and self._menu_attempts < 3 and not lib._menu_present(lib.MENU_ID):
+                self._menu_attempts += 1
+                lib.register_menu_item()
+            lib.coat_settings_info()
+        except Exception:
+            _log("Could not refresh CoatLink settings", exc=True)
+
+    def afterInit(self):
+        self._refresh(retry=True)
+
+    def onBuildMainMenu(self):
+        if self._menu_attempts and self._menu_attempts < 3:
+            self._refresh(retry=True)
+
+    def onNew(self):
+        self._refresh()
+
+    def afterSettings(self):
+        self._refresh()
+
+    def onDropFile(self):
+        self._refresh()
+
+    def onSaveScene(self):
+        self._refresh()
 
     def onExit(self):
         _log("%s exiting" % EXTENSION_NAME)

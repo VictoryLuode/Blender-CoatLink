@@ -43,7 +43,7 @@ import platform
 import subprocess
 import time
 
-from . import after_import
+from . import after_import, receipts
 
 # Folder name that shows up in 3D-Coat's File > Export To menu.  Kept separate
 # from the official AppLink folder ("Blender") so both add-ons can coexist, and
@@ -62,9 +62,6 @@ LEGACY_APP_FOLDERS = ("CoatLink",)
 #: place the shader-to-object assignment survives the trip.  The 3D-Coat half
 #: (coat_side/CoatLinkLib.py) carries the same constant.
 SHADER_MAP_NAME = "shaders.json"
-#: what the 3D-Coat half writes beside a *paint* export: the painting room's own object
-#: and material names and its texture sets - none of which the exported model carries
-PAINT_MAP_NAME = "paint.json"
 
 _MODEL_NAME = "bridge"
 _COAT_EXE = "3DCoatGL64.exe"
@@ -226,10 +223,12 @@ def is_our_folder(path, roots):
     A pre-rename folder counts.  A model 3D-Coat handed back before the rename is
     still this bridge's model, and refusing it would strand the transfer.
     """
-    folder = os.path.normcase(os.path.normpath(os.path.dirname(path)))
+    if not os.path.isabs(path) or os.path.islink(path):
+        return False
+    folder = os.path.normcase(os.path.realpath(os.path.dirname(path)))
     for root in roots:
         for name in app_folder_names():
-            if folder == os.path.normcase(os.path.normpath(os.path.join(root, name))):
+            if folder == os.path.normcase(os.path.join(os.path.realpath(root), name)):
                 return True
     return False
 
@@ -306,14 +305,6 @@ def shader_map_path(model):
     return os.path.join(folder, SHADER_MAP_NAME)
 
 
-def paint_map_path(model):
-    """The paint-room record beside a model file, "" when it has no folder yet."""
-    folder = os.path.dirname(model or "")
-    if not folder:
-        return ""
-    return os.path.join(folder, PAINT_MAP_NAME)
-
-
 def ensure_app_folder(root):
     """Create <root>/CoatLinkBridge/ with the one file AppLink requires.
 
@@ -335,28 +326,6 @@ def ensure_app_folder(root):
 def import_txt(root):
     """The job file.  It is polled in the root only, never in the app folder."""
     return os.path.join(root, "import.txt")
-
-
-def foreign_job(root):
-    """The model named by a job file in ``root`` that is *not* ours, or "".
-
-    The official Blender AppLink queues its jobs in this very same ``import.txt``
-    (its own source writes the model path first).  Writing ours on top of one is
-    unavoidable - only one job file exists - but doing it quietly would look like
-    a job that simply vanished, so the caller says so in the log.
-    """
-    try:
-        with open(import_txt(root), "r", encoding="utf-8", errors="replace") as handle:
-            first = handle.readline().strip().strip('"')
-    except OSError:
-        return ""
-    if not first or first.startswith("["):
-        return ""
-    path = os.path.normpath(first)
-    folder = os.path.normcase(os.path.normpath(os.path.dirname(path)))
-    if folder == os.path.normcase(os.path.normpath(app_folder(root))):
-        return ""
-    return path
 
 
 def shared_log_path():
@@ -383,7 +352,9 @@ def signal_files(roots):
     files = []
     for root in roots:
         for name in app_folder_names():
-            files.append(os.path.join(root, name, "export.txt"))
+            folder = os.path.join(root, name)
+            files.append(os.path.join(folder, "export.txt"))
+            files.extend(sorted(glob.glob(os.path.join(glob.escape(folder), "*.ready"))))
         files.append(os.path.join(root, "export.txt"))
     return files
 
@@ -435,7 +406,7 @@ def after_import_markers(root):
     return [after_import_marker(root), import_shim_marker(root)]
 
 
-def write_after_import(root, voxelize=False):
+def write_after_import(root, voxelize=False, stem="bridge"):
     """Copy the helper into the exchange root; returns its path (or "" on failure).
 
     `voxelize` is baked into the copy rather than passed as an argument: import.txt
@@ -452,6 +423,8 @@ def write_after_import(root, voxelize=False):
         marker = "VOXELIZE = False"
         if marker in script:
             script = script.replace(marker, "VOXELIZE = True", 1)
+    if stem != "bridge":
+        script = script.replace('MODEL_STEM = "bridge"', "MODEL_STEM = " + repr(stem), 1)
     target = after_import_path(root)
     tmp = target + ".tmp"
     _write(tmp, script)
@@ -474,37 +447,72 @@ def write_import_shim(root):
         return ""
     script = after_import.import_shim_source(helper, import_shim_marker(root))
     target = import_shim_path(root)
-    tmp = target + ".tmp"
-    _write(tmp, script)
-    os.replace(tmp, target)
+    if os.path.exists(target) and not _ours_shim(target):
+        return ""
+    if not receipts.write(target, script, exclusive=not os.path.exists(target)):
+        return ""
     return target
+
+
+def _ours_shim(path):
+    try:
+        with open(path, "rb") as handle:
+            return handle.readline().startswith(b"# Written by CoatLink for one job:")
+    except OSError:
+        return False
 
 
 def write_import_txt(root, load_path, return_path, mode, skip_dialogs=True):
-    """Write the job file.  Must be the LAST file created: its appearance is
-    what makes 3D-Coat start the import.
-
-    [SkipImport]/[SkipExport] let 3D-Coat load and send back the model with its
-    current settings instead of stopping at a dialog every time.  The last line hands
-    3D-Coat the script that unparents the imported objects (see AFTER_IMPORT_SOURCE):
-    it names the file for the engine's own directive, and the same script is dropped in
-    beside the job as import.py, which is the file 3D-Coat runs by itself - the
-    directive on its own does not run anything on 2025.17.
-
-    """
+    """Atomically publish to the shared single-slot queue only when it is free."""
+    target, shim = import_txt(root), import_shim_path(root)
+    if os.path.exists(target) or (os.path.exists(shim) and not _ours_shim(shim)):
+        return ""
     lines = [_slash(load_path), _slash(return_path), "[%s]" % mode]
     if skip_dialogs:
-        lines.append("[SkipImport]")
-        lines.append("[SkipExport]")
-    helper = write_after_import(root, voxelize=(mode == "vox"))
+        lines.extend(("[SkipImport]", "[SkipExport]"))
+    stem = os.path.splitext(os.path.basename(load_path))[0]
+    helper = write_after_import(root, voxelize=(mode == "vox"), stem=stem)
     if helper:
         lines.append("[pythonfile %s]" % _slash(helper))
-        write_import_shim(root)
-    target = import_txt(root)
-    tmp = target + ".tmp"
-    _write(tmp, "\n".join(lines) + "\n")
-    os.replace(tmp, target)  # atomic: 3D-Coat never sees a half written file
+        if not write_import_shim(root):
+            return ""
+    if not receipts.write(target, "\n".join(lines) + "\n", exclusive=True):
+        return ""
     return target
+
+
+def dispatch(root, take_over=False):
+    """Promote one queued send. Never silently replace another AppLink's job."""
+    folder = app_folder(root)
+    if not os.path.isdir(folder):
+        return ""
+    with receipts.lock(folder, "publish"):
+        pending = receipts.pending(folder)
+        if not pending:
+            return ""
+        path = pending[0]
+        job = receipts.read_job(path)
+        if not job or not os.path.isfile(path):
+            raise RuntimeError("Incomplete queued model. Check the exchange folder.")
+        target = import_txt(root)
+        shim = import_shim_path(root)
+        if os.path.exists(target) or (os.path.exists(shim) and not _ours_shim(shim)):
+            if not take_over:
+                return ""
+            # Explicit, reversible takeover. Never discard either half of a job.
+            backup = os.path.join(folder, "paused-" + receipts.identifier())
+            os.mkdir(backup)
+            for existing in (target, shim):
+                if os.path.isfile(existing):
+                    os.rename(existing, os.path.join(backup, os.path.basename(existing)))
+            _log_shared("Paused earlier queue in " + backup)
+        if not receipts.matches(path, job.get("version")):
+            raise RuntimeError("Queued model changed. Send it again.")
+        back = receipts.model(folder, "back", job["id"])
+        if write_import_txt(root, path, back, job["mode"], job["skip"]):
+            receipts.discard(path + ".pending")
+            return path
+    return ""
 
 
 def read_text_file(path):
@@ -681,6 +689,12 @@ def is_coat_running():
     The output of tasklist is matched as bytes: on a non-English Windows it is
     encoded with the local code page, so decoding it would raise.
     """
+    if platform.system() == "Darwin":
+        try:
+            proc = subprocess.run(["pgrep", "-i", "3d-?coat"], capture_output=True, timeout=2)
+            return proc.returncode == 0 if proc.returncode in (0, 1) else None
+        except (OSError, subprocess.TimeoutExpired):
+            return None
     if platform.system() != "Windows":
         return None
     try:

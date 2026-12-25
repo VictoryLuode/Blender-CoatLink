@@ -6,8 +6,8 @@ import bpy
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-import coatlink
-coatlink.register()
+import addon_utils
+addon_utils.enable("coatlink", default_set=True)
 from coatlink import bridge, applink
 
 with tempfile.TemporaryDirectory(prefix='bridge_identity_') as tmp:
@@ -19,12 +19,12 @@ with tempfile.TemporaryDirectory(prefix='bridge_identity_') as tmp:
         bpy.ops.object.delete(use_global=False)
         bridge.STATE['target'] = {'object': missing}
         names = bridge._import_and_link(bpy.context, str(path))
-        assert names == ['bridge'], names
+        assert len(names) == 1 and "unverified source" in names[0], names
         assert len(bpy.data.objects['bridge'].data.vertices) == 3
         original = bpy.data.objects['bridge'].as_pointer()
         names = bridge._import_and_link(bpy.context, str(path))
         assert bpy.data.objects['bridge'].as_pointer() == original
-        assert len(bpy.data.objects) == 1
+        assert len(bpy.data.objects) == 2
         print('PASS missing target', missing, ': first import survives; repeat preserves identity')
-coatlink.unregister()
+addon_utils.disable("coatlink", default_set=True)
 print('TARGET IDENTITY REGRESSION PASSED')

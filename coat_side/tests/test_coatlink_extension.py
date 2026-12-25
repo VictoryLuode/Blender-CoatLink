@@ -25,7 +25,7 @@ from fake_coat import build_environment  # noqa: E402  (shared fake 3D-Coat API)
 HERE = os.path.dirname(os.path.abspath(__file__))
 COAT_SIDE = os.path.join(HERE, "..")
 HALF = ("CoatLink.py", "CoatLinkLib.py", "CoatLinkMenu.py", "CoatLink_Send.py",
-        "CoatLink_Pull.py", "CoatLink_Setup.py", "CoatLinkReceipts.py",
+        "CoatLink_Pull.py", "CoatLink_Setup.py", "CoatLinkReceipts.py", "CoatLinkNodes.py",
         "CoatLinkScopedExport.py")
 
 RESULTS = []

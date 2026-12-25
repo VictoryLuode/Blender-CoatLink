@@ -67,9 +67,9 @@ def main():
           any(item.startswith("SendScope,[") for item in panel.ui()), panel.ui()[:4])
 
     # ---- the happy path: only the selected node, with its children -----------
-    model = bridge.model_path(root, "obj")
-    coat.mesh_template = {"names": ["Hull", "Turret"], "faces": 2}   # a parent node with children
+    coat.mesh_template = {"names": ["Hull", "Turret"], "faces": 2}
     panel.SendToBlender()
+    model = open(bridge.signal_path(root), encoding="utf-8").read().strip()
     mesh = coat.meshes[-1]
 
     check("the tree's current node is what gets exported",
@@ -98,6 +98,7 @@ def main():
                           "face_objects": [1, 2], "write": wrapped_write}
     os.remove(bridge.signal_path(root))
     panel.SendToBlender()
+    model = open(bridge.signal_path(root), encoding="utf-8").read().strip()
     body = open(model, encoding="utf-8").read()
     vertices, faces, groups = obj_counts(model)
     check("the wrap 3D-Coat made for our own model is not sent as an object",
@@ -105,7 +106,7 @@ def main():
           (groups, panel.status))
     check("the objects it wrapped still go, with their geometry",
           vertices == 6 and faces == 2, (vertices, faces))
-    sent_nodes = json.load(open(bridge.shader_map_path(root), encoding="utf-8"))["nodes"]
+    sent_nodes = bridge.receipts.load(bridge.receipts.manifest(model))["shaders"]
     check("and the shader map does not carry the wrap either",
           sorted(sent_nodes) == ["Hull", "Turret"], sent_nodes)
 
@@ -156,10 +157,10 @@ def main():
 
     # ---- the whole-scene route is still available, explicitly ---------------
     bridge.set_send_scope("scene")
-    coat.applink_present = True
-    coat.applink_export = lambda exchange_root: open(bridge.signal_path(exchange_root), "w").write(
-        bridge.model_path(exchange_root, "obj") + "\n")
-    coat.ui.cmd.return_value = lambda *args, **kwargs: coat.applink_export(root) or True
+    def visible_export(path):
+        with open(path, "w", encoding="utf-8") as stream:
+            stream.write("g Body\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")
+    coat.direct_export = visible_export
     panel.SendToBlender()
     check("asking for the whole scene uses 3D-Coat's own export",
           "visible objects" in panel.status, panel.status)

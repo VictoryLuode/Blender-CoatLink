@@ -140,7 +140,7 @@ fi
 
 # ---------------------------------------------------------------- 3. 改完再验
 say "3. verify after the bump"
-./verify.sh --quick || die "verify.sh --quick failed after the bump — release aborted"
+./verify.sh || die "verify.sh failed after the bump — release aborted"
 
 # ---------------------------------------------------------------- 4. 提交 + annotated tag
 say "4. commit + annotated tag"

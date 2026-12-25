@@ -54,6 +54,7 @@ with tempfile.TemporaryDirectory(prefix='coatlink_cursor_') as tmp:
     prefs.import_at_cursor = False
     messages = bridge._import_and_link(bpy.context, str(model))
     assert bpy.data.objects.get('Hull') is original
-    assert abs(original.data.vertices[0].co.x - 2) < 1e-5, messages
+    assert "unverified source" in messages[0] and len(bpy.data.objects) == len(before) + 2, messages
+    assert original.matrix_world == original_matrix, messages
 addon_utils.disable('coatlink', default_set=True)
 print('IMPORT CURSOR REGRESSION PASSED')

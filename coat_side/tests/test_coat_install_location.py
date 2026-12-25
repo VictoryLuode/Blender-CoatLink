@@ -57,6 +57,7 @@ def stubbed(module, name, value):
     return original
 
 
+os.environ.pop("COATLINK_DOCS", None)  # test the fallback discovery below
 print("---- Documents: the shell's answer, then what really holds 3DCoat ----")
 with tempfile.TemporaryDirectory() as tmp:
     tmp = Path(tmp)
@@ -108,6 +109,7 @@ with tempfile.TemporaryDirectory() as tmp:
     finally:
         stubbed(install, "shell_documents", original)
 
+    os.environ["OneDrive"] = str(tmp / "OneDrive")
     original = stubbed(install, "shell_documents", lambda: tmp / "nowhere")
     try:
         found = install.documents_dir()

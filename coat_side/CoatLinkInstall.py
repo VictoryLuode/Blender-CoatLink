@@ -30,6 +30,8 @@ import argparse
 import json
 import os
 import string
+import tempfile
+import uuid
 import sys
 from pathlib import Path
 
@@ -45,6 +47,7 @@ SCRIPT_FILES = (
     "CoatLinkLib.py",
     "CoatLinkMenu.py",
     "CoatLinkReceipts.py",
+    "CoatLinkNodes.py",
     "CoatLinkScopedExport.py",
     "CoatLink_Send.py",
     "CoatLink_Pull.py",
@@ -213,6 +216,8 @@ def documents_dir():
     writes its own log into one, and letting that hoist a candidate to the front
     would send the next upgrade to a folder 3D-Coat never reads.
     """
+    if os.environ.get("COATLINK_DOCS"):
+        return Path(os.environ["COATLINK_DOCS"])
     home = Path(os.path.expanduser("~"))
     candidates = []
     shell = shell_documents()
@@ -394,182 +399,176 @@ class Report(object):
         self.notes.append(text)
 
 
-def _write(path, data, report, verify=True):
-    """Write bytes, then read them back: a silent half-copy is not an install.
-
-    A folder that cannot be written (a read-only Scripts folder, a sync client
-    holding the file) is reported as skipped with the reason, so the run ends with
-    "Permission denied: <file>" instead of a traceback nobody can act on.
-    """
-    if isinstance(data, str):
-        data = data.encode("utf-8")
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
-    except OSError as exc:
-        report.skipped.append((path.name, str(exc)))
-        report.verified = False
-        return False
-    if verify and path.read_bytes() != data:
-        report.verified = False
-        report.line("MISMATCH after writing %s" % path)
-    report.written.append(path)
-    return True
-
-
-def xml_escape(text):
-    """Make a path safe to put inside an XML file.
-
-    ``&`` is legal in a Windows user name and in a folder name, and a single
-    unescaped ``&`` makes the whole menu file unreadable to 3D-Coat - which then
-    shows no menu at all, with nothing written to the log to say why.
-    """
-    return (str(text).replace("&", "&amp;")
-                     .replace("<", "&lt;")
-                     .replace(">", "&gt;"))
+BLENDER_FILES = (
+    "__init__.py", "after_import.py", "applink.py", "bridge.py", "geometry.py",
+    "inbox.py", "receipts.py", "transfer.py", "ui.py", "watcher.py",
+)
+OWNED_MENU = MENU_FILES + ("CoatBridge.xml", "CoatBridgeTools.xml", "CoatLink_Old.xml")
 
 
 def startup_path(scripts_dir):
-    """The file 3D-Coat reads to know which extensions to load."""
     return Path(scripts_dir) / "cExtensions" / "startup.txt"
 
 
 def extension_dir(scripts_dir):
-    """Where a ``.3dcpack`` would have put these files."""
     return Path(scripts_dir) / "cExtensions" / APP_DIRNAME
 
 
-def _register_startup(scripts_dir, report):
-    """Add our name to ``startup.txt`` once, keeping a copy of the original."""
+def _startup_changes(scripts_dir, remove):
     path = startup_path(scripts_dir)
+    if remove and not path.exists():
+        return {}
+    original = path.read_bytes() if path.exists() else b""
+    body = original.decode("utf-8-sig")
+    ending = "\r\n" if "\r\n" in body else "\n"
+    lines = body.splitlines(keepends=True)
+    ours = [i for i, line in enumerate(lines) if line.strip().casefold() == APP_DIRNAME.casefold()]
+    kept = [line for i, line in enumerate(lines) if i not in ours or (not remove and i == ours[0])]
+    if not remove and not ours:
+        if kept and not kept[-1].endswith(("\r", "\n")):
+            kept.append(ending)
+        kept.append(APP_DIRNAME + ending)
+    changed = "".join(kept).encode("utf-8-sig" if original.startswith(b"\xef\xbb\xbf") else "utf-8")
+    if changed == original:
+        return {}
+    plan = {}
+    backup = path.with_name(path.name + ".bak")
+    if not remove and path.exists() and not backup.exists():
+        plan[backup] = original
+    plan[path] = changed
+    return plan
+
+
+def _atomic(path, content):
+    if content is None:
+        if path.exists():
+            path.unlink()
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".coatlink-", dir=str(path.parent))
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
-        if any(line.strip().lower() == APP_DIRNAME.lower() for line in lines):
-            report.line("%s is already listed in %s" % (APP_DIRNAME, path.name))
-            return
-        backup = path.with_name(path.name + ".bak")
-        if path.is_file() and not backup.exists():
-            backup.write_bytes(path.read_bytes())
-        with open(path, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write("\n".join(lines + [APP_DIRNAME]) + "\n")
-        report.line("listed %s in %s" % (APP_DIRNAME, path.name))
-    except OSError as exc:
-        report.skipped.append((str(path), str(exc)))
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(content)
+        if path.exists():
+            os.chmod(temporary, path.stat().st_mode & 0o777)
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def _check_target(path, base):
+    # Resolve inside the selected install root. Never follow redirected extension
+    # folders, junctions or individual scripts into another add-on or a checkout.
+    if path.is_symlink() or path.resolve() != base.resolve() / path.relative_to(base):
+        raise OSError("Redirected destination: %s" % path)
+    if path.exists() and not path.is_file():
+        raise OSError("Expected a regular file: %s" % path)
+
+
+def _files(plan, source, target, names, remove):
+    if target.resolve() == source.resolve():
+        raise OSError("The install destination is the source checkout")
+    for name in names:
+        data = None
+        if not remove:
+            data = (source / name).read_bytes()
+            compile(data, name, "exec")
+        plan[target / name] = data
+    cache = target / "__pycache__"
+    if cache.is_dir():
+        stems = {Path(name).stem for name in names}
+        for path in cache.glob("*.pyc"):
+            if path.name.split(".", 1)[0] in stems:
+                plan[path] = None
+
+
+def apply(scripts=None, addons=None, remove=False, report=None):
+    """Preflight both halves before the first write. Restore earlier files on failure."""
+    report = report or Report()
+    plan, original, applied, created = {}, {}, [], set()
+    roots, targets = [], []
+    try:
+        if addons is not None:
+            addons = Path(addons).absolute()
+            roots.append(addons)
+            target = addons / "coatlink"
+            targets.append(target)
+            _files(plan, HERE.parent / "coatlink", target, BLENDER_FILES, remove)
+        if scripts is not None:
+            scripts = Path(scripts).absolute()
+            if not scripts.is_dir():
+                raise OSError("3D-Coat Scripts folder missing: %s" % scripts)
+            roots.append(scripts)
+            target = extension_dir(scripts)
+            targets.append(target)
+            _files(plan, HERE, target, SCRIPT_FILES, remove)
+            _check_target(startup_path(scripts), scripts)
+            plan.update(_startup_changes(scripts, remove))
+            if remove:
+                for name in OWNED_MENU:
+                    plan[scripts / "ExtraMenuItems" / name] = None
+        for path in plan:
+            base = next(root for root in roots if root in path.parents)
+            _check_target(path, base)
+            original[path] = path.read_bytes() if path.exists() else None
+        for path, data in plan.items():
+            if data == original[path]:
+                continue
+            if (path.read_bytes() if path.exists() else None) != original[path]:
+                raise OSError("File changed during setup: %s" % path)
+            for folder in path.parents:
+                if folder.exists():
+                    break
+                created.add(folder)
+            applied.append(path)
+            _atomic(path, data)
+            if (path.read_bytes() if path.exists() else None) != data:
+                raise OSError("Read-back mismatch: %s" % path)
+            (report.written if data is not None else report.removed).append(path)
+        if scripts is not None:
+            startup = startup_path(scripts)
+            lines = startup.read_text("utf-8-sig").splitlines() if startup.exists() else []
+            count = sum(line.strip().casefold() == APP_DIRNAME.casefold() for line in lines)
+            if count != (0 if remove else 1):
+                raise OSError("Could not verify startup registration")
+        if addons is not None and not remove:
+            legacy = addons / "coat_bridge"
+            if legacy.is_dir():
+                if legacy.resolve() != addons.resolve() / legacy.name:
+                    raise OSError("Cannot move redirected legacy installation")
+                aside = addons.parent / ("coat_bridge.removed-" + uuid.uuid4().hex)
+                legacy.rename(aside)
+                report.line("moved the older coat_bridge build aside to %s" % aside)
+        for target in targets:
+            report.line(("Removed owned files in " if remove else "Installed in ") + str(target))
+            if remove:
+                created.update((target, target / "__pycache__"))
+    except (OSError, ValueError, SyntaxError, UnicodeError) as exc:
+        report.verified = False
+        report.skipped.append(("setup", str(exc)))
+        report.written.clear()
+        report.removed.clear()
+        for path in reversed(applied):
+            try:
+                if (path.read_bytes() if path.exists() else None) != original[path]:
+                    _atomic(path, original[path])
+            except OSError as error:
+                report.skipped.append(("rollback " + str(path), str(error)))
+    for folder in sorted(created, key=lambda p: len(p.parts), reverse=True):
+        try:
+            folder.rmdir()  # Leave every user file and non-empty directory intact.
+        except OSError:
+            pass
+    return report
 
 
 def install(scripts_dir, program=None, report=None):
-    """Install the 3D-Coat half the way a ``.3dcpack`` does: as an extension.
-
-    The files go into ``Scripts/cExtensions/CoatLink`` and the name goes into
-    ``cExtensions/startup.txt``, which is what makes 3D-Coat load them.  The two
-    ``ExtraMenuItems`` XML files are written by the extension itself the first time
-    it starts - they hold absolute paths, so they cannot be shipped - and it moves an
-    install of an older build out of the way at the same time.
-
-    ``program`` is kept for the old command line and is not used any more: the tool
-    buttons take 3D-Coat's default icon, so nothing is written outside 3D-Coat's user
-    folder.
-    """
-    report = report or Report()
-    target = extension_dir(scripts_dir)
-    for name in SCRIPT_FILES:
-        _write(target / name, (HERE / name).read_bytes(), report)
-    report.line("installed as an extension: %s" % target)
-    _register_startup(scripts_dir, report)
-    return report
-
-def _drop_startup(scripts_dir, report):
-    """Take our line back out of ``startup.txt``; the file itself stays."""
-    path = startup_path(scripts_dir)
-    if not path.is_file():
-        return
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-        kept = [line for line in lines if line.strip().lower() != APP_DIRNAME.lower()]
-        if kept == lines:
-            return
-        with open(path, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(("\n".join(kept) + "\n") if kept else "")
-        report.removed.append(path)
-    except OSError as exc:
-        report.skipped.append((str(path), str(exc)))
+    return apply(scripts=scripts_dir, report=report)
 
 
 def uninstall(scripts_dir, program=None, report=None):
-    """Take the extension back out: its folder, its startup line, its menu files."""
-    report = report or Report()
-    scripts_dir = Path(scripts_dir)
-    target = extension_dir(scripts_dir)
-    for path in sorted(target.rglob("*"), reverse=True):
-        try:
-            if path.is_file():
-                path.unlink()
-            else:
-                path.rmdir()
-            report.removed.append(path)
-        except OSError as exc:
-            report.skipped.append((str(path), str(exc)))
-    if target.is_dir():                      # rglob() never yields the folder itself
-        try:
-            target.rmdir()
-            report.removed.append(target)
-        except OSError as exc:
-            report.skipped.append((str(target), str(exc)))
-    _drop_startup(scripts_dir, report)
-
-    menu_dir = scripts_dir / "ExtraMenuItems"
-    stale = [menu_dir / (APP_DIRNAME + ".xml"), menu_dir / (APP_DIRNAME + "Tools.xml")]
-    if menu_dir.is_dir():
-        for path in sorted(menu_dir.iterdir()):
-            if path.name.startswith(APP_DIRNAME + "_") or path.name.startswith("CoatBridge"):
-                stale.append(path)
-    for path in stale:
-        if path.is_file():
-            try:
-                path.unlink()
-                report.removed.append(path)
-            except OSError as exc:
-                report.skipped.append((str(path), str(exc)))
-    return report
-
-def launcher_state_path(scripts_dir):
-    """Where 3D-Coat's copy of our registered menu/tool entries lives.
-
-    ``…/Documents/3DCoat/CoatLink.json`` - next to ``UserPrefs``, holding both the
-    user's panel settings and the list of launcher entries we added at run time.
-    """
-    return Path(scripts_dir).parent.parent / "CoatLink.json"
-
-
-def forget_launchers(scripts_dir, report):
-    """Drop the record of the launcher entries we registered.
-
-    Those entries only live for one 3D-Coat session, but the file that says they were
-    registered is kept: leaving it behind makes the next install believe the entries
-    are already there and skip inserting them - so uninstalling and installing again
-    would come back without the Windows-menu entry.  The user's own settings in the
-    same file are kept, and a missing or unreadable file is not an error.
-    """
-    path = launcher_state_path(scripts_dir)
-    if not path.is_file():
-        return
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return
-    if not isinstance(data, dict) or not (data.get("menus") or data.get("tools")):
-        return
-    data["menus"] = []
-    data["tools"] = []
-    tmp = path.with_name(path.name + ".tmp")
-    try:
-        tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        os.replace(tmp, path)
-    except OSError as exc:
-        report.skipped.append((path.name, str(exc)))
-        return
-    report.line("cleared the launcher record in %s (your settings are kept)" % path.name)
+    return apply(scripts=scripts_dir, remove=True, report=report)
 
 
 def describe(report):
@@ -585,33 +584,30 @@ def describe(report):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Install the 3D-Coat side of CoatLink.")
-    parser.add_argument("--scripts", help="3D-Coat's Scripts folder (found automatically)")
-    parser.add_argument("--coat", help="3D-Coat's program folder, for the button icons")
-    parser.add_argument("--uninstall", action="store_true", help="take it all back out")
-    parser.add_argument("--quiet", action="store_true", help="print nothing on success")
+    parser = argparse.ArgumentParser(description="Install or remove CoatLink.")
+    parser.add_argument("--scripts", help="3D-Coat Scripts folder (auto-detected by default)")
+    parser.add_argument("--coat", help="legacy program directory argument, no icons are written")
+    parser.add_argument("--addons", help="include Blender at this addons folder")
+    parser.add_argument("--blender-only", action="store_true")
+    parser.add_argument("--uninstall", action="store_true")
+    parser.add_argument("--quiet", action="store_true")
     args = parser.parse_args(argv)
-
-    prefs = user_prefs()
-    scripts = Path(args.scripts) if args.scripts else prefs / "Scripts"
-    program = Path(args.coat) if args.coat else program_dir()
-
-    if not scripts.is_dir():
-        print("3D-Coat's script folder was not found: %s" % scripts, file=sys.stderr)
-        print("Run 3D-Coat once, or pass --scripts <folder>.", file=sys.stderr)
-        return 1
-
-    print("scripts: %s" % scripts)
-    print("program: %s" % (program or "(not found - icons skipped)"))
-    if args.uninstall:
-        report = uninstall(scripts, program)
-        print("CoatLink removed from 3D-Coat.  Restart 3D-Coat.")
-    else:
-        report = install(scripts, program)
-        print("CoatLink installed.  Restart 3D-Coat, then look for Scripts > CoatLink")
-        print("and the three buttons at the end of the Sculpt and Paint tool lists.")
-    if not args.quiet:
+    if args.blender_only and not args.addons:
+        parser.error("--blender-only requires --addons")
+    scripts = None
+    if not args.blender_only:
+        scripts = Path(args.scripts) if args.scripts else user_prefs() / "Scripts"
+    report = apply(scripts=scripts, addons=args.addons, remove=args.uninstall)
+    if not report.verified or not args.quiet:
         describe(report)
+        if report.verified:
+            if args.uninstall:
+                print("CoatLink removed. Restart the affected applications.")
+            else:
+                if args.addons:
+                    print("Enable CoatLink in Blender Preferences > Add-ons.")
+                if scripts is not None:
+                    print("Restart 3D-Coat, then look for Scripts > CoatLink.")
     return 0 if report.verified else 1
 
 

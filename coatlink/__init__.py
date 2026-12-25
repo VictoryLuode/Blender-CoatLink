@@ -6,7 +6,7 @@
 bl_info = {
     "name": "CoatLink",
     "author": "VictoryLuode",
-    "version": (0, 2, 1),
+    "version": (0, 2, 2),
     "blender": (4, 2, 0),
     "location": "Top Bar > CoatLink",
     "description": "Minimal two-way model bridge between Blender and 3D-Coat (AppLink protocol)",
@@ -20,7 +20,7 @@ from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, St
 from . import transfer, ui, watcher
 
 MODE_ITEMS = [
-    ("vox", "Sculpt Object (voxel)", "Drop the mesh as a voxel sculpt object"),
+    ("vox", "Sculpt Object", "Request sculpt import. Check the actual surface or voxel state in 3D-Coat"),
     ("autopo", "Auto-Retopology", "Drop the mesh into 3D-Coat for auto-retopology"),
     ("curv", "Curve Profile", "Use the mesh as a curve profile"),
     ("mv", "Microvertex Painting", "Paint the mesh in 3D-Coat (microvertex)"),
@@ -51,8 +51,15 @@ class CoatLinkPreferences(bpy.types.AddonPreferences):
     )
     remesh: BoolProperty(
         name="Remesh on send",
-        description="Voxel-remesh what is exported; the meshes in the scene are left alone",
-        default=True,
+        description="Remesh only the exported sculpt copy. UV, retopo and reference keep topology",
+        default=False,
+    )
+    voxel_resolution: EnumProperty(
+        name="Resolution",
+        description="Approximate voxel count across the longest world dimension",
+        items=[("LOW", "Low", "32 voxels"), ("MEDIUM", "Medium", "64 voxels"),
+               ("HIGH", "High", "128 voxels")],
+        default="MEDIUM",
     )
     # Older preferences encode automatic sizing as zero. Keep the RNA field
     # readable so both defaults can follow the user's original setting.
@@ -129,7 +136,7 @@ class CoatLinkPreferences(bpy.types.AddonPreferences):
     )
     strip_materials: BoolProperty(
         name="Import without materials",
-        description="Drop the materials of a returned model, so only the geometry comes back",
+        description="Ignore incoming materials and shaders. Existing object materials are preserved",
         default=False,
     )
     replace_in_place: BoolProperty(
@@ -149,7 +156,7 @@ class CoatLinkPreferences(bpy.types.AddonPreferences):
     )
     match_scale: BoolProperty(
         name="Match scale on pull",
-        description="Measure the returned model against the sent one and undo a unit mismatch (3D-Coat scene units are not always metres)",
+        description="Use the unit conversion recorded for this transfer, preserving deliberate resizing",
         default=True,
     )
     shader_materials: BoolProperty(

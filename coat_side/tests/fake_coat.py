@@ -132,7 +132,10 @@ class FakeCoat(object):
         self.ui.showInfoMessage = lambda text, ms: self.messages.append(text)
         self.ui.checkIfMenuItemInserted = lambda menu_id: self.menu_inserted
         self.ui.addTranslation = Recorder("ui.addTranslation")
-        self.ui.insertInMenu = lambda menu, menu_id, path: self.inserted.append((menu, menu_id, path))
+        def insert_menu(menu, menu_id, path):
+            self.inserted.append((menu, menu_id, path))
+            self.menu_inserted = True
+        self.ui.insertInMenu = insert_menu
         self.ui.insertInToolset = Recorder("ui.insertInToolset")
         self.ui.removeCommandFromMenu = Recorder("ui.removeCommandFromMenu")
         self.ui.presentInUI = lambda target: self.applink_present

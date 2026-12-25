@@ -63,7 +63,7 @@ echo.
 if not "%CODE%"=="0" (
     echo Setup did not finish - the message above says why.
 ) else (
-    echo Done.  Restart 3D-Coat, then look for Scripts ^> CoatLink.
+    echo Done. Restart 3D-Coat to apply the change.
 )
 pause
 exit /b %CODE%

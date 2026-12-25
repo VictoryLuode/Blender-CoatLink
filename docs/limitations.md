@@ -5,20 +5,10 @@ so.  The short version is on the [README](../README.md).
 
 ## Verified incompletely or not at all
 
-* **`Export type: paint object` has never been run on a real pair.**  The 3D-Coat half's
-  panel row and export call are unit-tested against the fake 3D-Coat only, and the Blender
-  half's material build is unit-tested against a fabricated `paint.json` and two 1×1 PNGs.
-  What is *not* measured, and cannot be until someone exports a real paint room: where
-  `PathForTextures` actually puts the files and what it names them, whether 3D-Coat exports
-  only the current paint object or all of them, whether the OBJ then carries UVs, and whether
-  its texture names are the ones this side matches on.  Until that run, treat the texture
-  wiring as an expectation with a log line, not a promise.
-* **The paint texture split is made from file names** (`normal`/`nrm`/`bump` for a normal
-  map, the material's name or `color`/`albedo` otherwise, and "the only file left" as a
-  fallback) because the export names nothing and 3D-Coat's API does not expose the pairing of
-  object to material either.  Both choices go in the log; neither is guaranteed.
-
-* **A live round trip has been run once**, on Blender 5.2 and 3D-Coat 2025.17 (2026-09-23).
+* **`Export type: paint object` has never been run on a real pair.**  It sends the painting
+  room's geometry through 3D-Coat's own exporter, without textures.  Which paint objects that
+  exporter includes, and whether they carry UVs, has only been checked against the stand-in.
+* **A live round trip has been run once, on an earlier build**, on Blender 5.2 and 3D-Coat 2025.17 (2026-09-23).
   3D-Coat's own log shows it reading the job file this side wrote - `[vox]`, `[SkipImport]`,
   `[SkipExport]`, `[pythonfile …]` - and importing the OBJ (its `Model info:` line counted the
   objects), and the return leg left a dated receipt naming the object it pulled.  What that
@@ -29,10 +19,10 @@ so.  The short version is on the [README](../README.md).
   Tree go out as one model** (the extraction's `all_selected` flag, documented in 3D-Coat's own
   `CoreAPI.h`); that path is unit-tested against the fake 3D-Coat only - whether the live build
   brings each selected node's **children** along as well is expected, not measured.
-  `tests/live_roundtrip.sh` runs the
-  real thing (both applications open) and records the add-on version and the exact
-  `import.txt` it wrote - until it has been run, "works on a live pair" is an expectation,
-  not a fact.
+  Version 0.2.2 changed the files, the records and the return rules, and has not been run live
+  at all.  `tests/live_roundtrip.sh` does it with 3D-Coat open and exits 0 only when the model
+  came back at the right size and place - until then, "works on a live pair" is an
+  expectation, not a fact.
 * **The `[vox]` import mode is asked for, not guaranteed.**  The mode line is written and
   3D-Coat's own log shows it being read, but on the build this was developed against the model
   still arrives in *surface* mode (`S` in the Sculpt Tree, `Volume.isSurface()` against
@@ -53,12 +43,10 @@ so.  The short version is on the [README](../README.md).
   `CoatLink_AfterImport.py.ran` - and a note says the step started, never that the voxel
   conversion or the unparenting then succeeded.
 * **A returned model can arrive in pieces.**  3D-Coat's own AppLink export writes the model and
-  the signal itself, and the signal can land while the file is still growing: the import then
-  finds no objects.  The pull now waits a moment for the size and mtime to stop changing, calls
-  such a failure what it is (`the file was still being written`), retries on the next watcher
-  tick, and writes the traceback to the log once per file version instead of once per tick -
-  one trip used to leave 50 identical tracebacks and bury the one that mattered.  A file that
-  never settles is still imported, so waiting cannot lose a return.
+  the signal itself, and the signal can land while the file is still growing.  Auto receive
+  waits until the file is unchanged between two checks, copies it, and checks it again before
+  the scene is touched.  A program that pauses for several seconds in the middle of a write
+  can still look finished.
 * **The selected-node export has not been through a live round trip.**  The API calls are the
   documented ones (`Scene.current()`, `fromVolume`, `fromReducedVolume`, `Mesh.Write`), the OBJ
   it produces is validated line by line, and everything that could go wrong has a test - but
@@ -77,28 +65,35 @@ so.  The short version is on the [README](../README.md).
 
 ## Deliberately narrow
 
-* **Models only.**  No baking, no texture nodes, no scene surgery.  The texture files stay out
-  of the exchange folder unless the panel's `Textures` droplist asks for them, and even then
-  they can travel only through 3D-Coat's own whole-scene export.
-* **A returned model can only land on an object this bridge linked**, and `Replace in place` is
-  the switch for it: off, a return arrives as an object of its own and nothing in the scene is
-  written over.  It is Blender-side only - the 3D-Coat panel has nothing that could act on it -
-  and with it off the two corrections that need the object the send came from (`Match scale`,
-  and the position a `Send to origin` recorded) have no target to apply to.
+* **Models only.**  No baking, no texture nodes, no scene surgery.  Exports from the 3D-Coat
+  panel switch texture export off.
+* **A return updates an object in place only when nothing can be lost.**  The object has to be
+  the one that was sent, in the same file and scene, visible, local, not sharing its mesh, and
+  unchanged since the send, and the returned topology has to match.  Shape keys, vertex
+  groups, constraints, animation, `Modifiers` and `Remesh on send` always give a separate
+  object.  So does saving the file under another name between the send and the return.
+  Sculpting normally changes the topology, so a sculpted model normally comes back as a
+  separate object.
+* **`Apply return to active…` replaces the whole mesh**, so UVs and attributes come from the
+  return.  It refuses targets with modifiers, weights or shape keys.  One previous mesh is
+  kept per object, and saved with the file.
+* **`Force re-read` only knows the current Blender session.**  Opening another file or
+  restarting clears it.
+* **Models accumulate in the exchange folder**, one set of files per trip.  Nothing deletes
+  them automatically.
+* **Both halves have to be the same version.**  A return from a 0.2.1 panel carries no source
+  record and is always imported as a new object.
 * **Import at cursor** imports new objects even when `Replace in place` is on.
   The combined world-space bounding-box centre is placed at the 3D cursor;
   object origins are not changed and relative positions are preserved. Only
   cursor position is used, not its rotation. Like replacement-off imports,
-  target-dependent scale matching and sent-offset restoration do not apply.
-* **3D-Coat replacement is currently manual-only.** `Replace in place` on that
-  side defaults off and requires the updated Blender sender's queued helper.
-  Objects imported through that manual route acquire an ownership marker on
-  the scene element. Older unregistered objects are not adopted by name.
-  Missing registration APIs, multiple registered matches and nodes with children
-  leave the old objects intact. Automatic AppLink imports cannot yet prove the
-  identity of the newly imported nodes, so they never replace by name. The
-  linked-path registration API and save/reload persistence still require live
-  host verification; the replacement tests use a stand-in host.
+  in-place updates and sent-offset restoration do not apply.
+* **3D-Coat replacement is manual-only.**  `Replace in place` on that side defaults off and
+  acts on the panel's `Import`.  It replaces an object only when both imports carry the same
+  source record, exactly one registered object matches, and that object has no children.
+  Objects are never matched by name alone.  Automatic AppLink imports never replace.  How
+  long 3D-Coat keeps the registration (save and reopen) still needs a live check; the tests
+  use a stand-in host.
 * **A shader travels as its name and its preset's stored values, never as its look.**
   `Shaders as materials` gives each returned object a material named after the 3D-Coat shader it
   was sent with and fills in that preset's own base colour and metallic; everything else stays
@@ -119,12 +114,9 @@ so.  The short version is on the [README](../README.md).
   Send hint checks whether the process runs, not which window is active.
 * **macOS support is experimental.** A send and return between the two running macOS applications still needs verification.
 * **The job file `import.txt` is shared with 3D-Coat's official Blender AppLink.**  Only one
-  such file exists at the exchange root and 3D-Coat polls it there, so the official add-on
-  queues its jobs in the same file (its own source writes the model path first).  Both can be
-  enabled at once, but not send at the same instant: the last writer owns the queue.  CoatLink
-  logs it when it replaces a job that was not its own, and it never imports or deletes a job
-  that points outside its own `CoatLink` folder - earlier releases did, which could take
-  the official add-on's queued model with it.
+  such file exists at the exchange root.  CoatLink waits while another job is in it, and never
+  imports or deletes a job that points outside its own folders.  The official add-on does not
+  wait, so it can still overwrite a CoatLink job that 3D-Coat has not picked up yet.
 * **3D-Coat 2025.12 or newer.**  The two handovers that unparent an imported model - the
   `[pythonfile …]` line and the job's `import.py` - are both documented for 2025.12 and later
   (`[scriptfile]` stopped working in that release), so older builds do not get the unparenting
@@ -149,8 +141,3 @@ so.  The short version is on the [README](../README.md).
   **this** machine's paths, and moves an install of an older build out of the way at the same
   time.  The second is why 3D-Coat's Extensions panel has to be used once - and why the
   installation ends with "restart 3D-Coat".  After that, nothing runs by hand.
-* **Subtree-scoped export** (only the current node plus its children instead of the whole sculpt
-  tree) exists on the `parked/subtree-scoped-panel` branch and is **not** in the released code,
-  because the grouping, positions and units of its output were never verified on a live round
-  trip.  The `parked/ui-experiments-v1.16.5` branch holds UI variants that were tried and
-  dropped.

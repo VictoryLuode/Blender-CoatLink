@@ -66,8 +66,7 @@ def main():
     coat.dialog_log.clear()
     status = lib.run_action("CoatLink_Send")
     check("send exports the selected node",
-          os.path.isfile(lib.model_path(job_root, lib.EXPORT_FORMAT)),
-          lib.model_path(job_root, lib.EXPORT_FORMAT))
+          os.path.isfile(open(lib.signal_path(job_root)).read().strip()), status)
     check("send writes the signal Blender watches", os.path.isfile(lib.signal_path(job_root)))
     check("send reports the result", "selected node" in status, status)
     check("send opens no dialog", coat.dialog_log == [], coat.dialog_log)
@@ -80,6 +79,8 @@ def main():
 
     # ---- running the entry files the way 3D-Coat does ----
     coat.scene_imports.clear()
+    with open(queued, "a") as stream:
+        stream.write("# user sent the model again\n")
     with open(lib.import_txt(job_root), "w", encoding="utf-8", newline="\n") as handle:
         handle.write(queued + "\n" + queued + "\n[ppp]\n")
     runpy.run_path(os.path.join(COAT_SIDE, "CoatLink_Pull.py"))
@@ -103,6 +104,8 @@ def main():
     app = QApplication.instance() or QApplication([])
 
     def click_with_queue():
+        with open(queued, "a") as stream:
+            stream.write("# new export\n")
         with open(lib.import_txt(job_root), "w", encoding="utf-8", newline="\n") as handle:
             handle.write(queued + "\n" + queued + "\n[ppp]\n")
         click_entry("CoatLinkPkg.CoatLink_Pull", "CoatLink_Pull.py")

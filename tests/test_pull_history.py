@@ -76,8 +76,13 @@ with tempfile.TemporaryDirectory(prefix='bridge_history_') as tmp:
     bridge._HISTORY_LOADED[0] = False
     signal.write_text(str(model) + '\n')
     bridge.pull(bpy.context)
+    assert len(calls) == 3 and not signal.exists(), calls
+    print('PASS a valid receipt prevents a duplicate when history is damaged')
+    pathlib.Path(str(model) + '.receipt.json').unlink()
+    signal.write_text(str(model) + '\n')
+    bridge.pull(bpy.context)
     assert len(calls) == 4, calls
-    print('PASS a damaged record falls back to importing normally')
+    print('PASS a damaged record without a receipt falls back to importing normally')
 
     # The receipt is a note to 3D-Coat, nothing more.  A folder that cannot hold it
     # must not make the same model look new again: the watcher ticks every two

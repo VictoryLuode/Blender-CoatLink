@@ -29,48 +29,37 @@ it ships) moves with it.
 
 | What | From | To |
 | --- | --- | --- |
-| Blender add-on | `coatlink\` (8 `.py` files) | `%APPDATA%\Blender Foundation\Blender\<ver>\scripts\addons\coatlink\` |
-| 3D-Coat extension | `coat_side\CoatLink.py`, `CoatLinkLib.py`, `CoatLinkMenu.py`, `CoatLinkReceipts.py`, `CoatLinkScopedExport.py` and the three entry scripts (8 files - exactly what `SCRIPT_FILES` lists, and what the `.3dcpack` carries) | `<Documents>\3DCoat\UserPrefs\Scripts\cExtensions\CoatLink\` |
+| Blender add-on | `coatlink\` (10 `.py` files) | `%APPDATA%\Blender Foundation\Blender\<ver>\scripts\addons\coatlink\` |
+| 3D-Coat extension | `coat_side\CoatLink.py`, `CoatLinkLib.py`, `CoatLinkMenu.py`, `CoatLinkReceipts.py`, `CoatLinkNodes.py`, `CoatLinkScopedExport.py` and the three entry scripts (9 files - exactly what `SCRIPT_FILES` lists, and what the `.3dcpack` carries) | `<Documents>\3DCoat\UserPrefs\Scripts\cExtensions\CoatLink\` |
 | The startup line | - | `…\Scripts\cExtensions\startup.txt`, one added line: `CoatLink` (a copy of the original is kept as `startup.txt.bak`) |
 | Menu entry and tool buttons | - | the entry is inserted into 3D-Coat's own menu list; `…\Scripts\ExtraMenuItems\CoatLinkTools.xml` (tool buttons), written by the extension itself on its first start: the `Command` entries carry absolute paths, so they cannot be shipped |
 
 An earlier build called everything `CoatBridge` / `coat_bridge`: the add-on folder, the 3D-Coat
-scripts folder (now `Scripts\CoatLink`), the exchange folder (now `<exchange>\CoatLink`), the
+scripts folder (now `Scripts\CoatLink`), the exchange folder (now `<exchange>\CoatLinkBridge`), the
 shared log and state file (now `CoatLink.log` / `CoatLink.json`) and the tool and menu ids (now
 `CoatLink_*`).  Both installers clear the old name away: `install.sh` / `install.ps1` move the
-old `coat_bridge` add-on folder to `<scripts>\coat_bridge.removed-<timestamp>`, and the 3D-Coat
+old `coat_bridge` add-on folder to `<scripts>\coat_bridge.removed-<id>`, and the 3D-Coat
 installer moves `Scripts\CoatBridge` to `Scripts\CoatBridge.removed` and deletes the old
 `CoatBridge.xml` / `CoatBridgeTools.xml` — that deletion is what takes the old tool buttons
 away.  Installing the add-on by hand from the zip instead?  Delete the `coat_bridge` folder
 yourself, so Blender's list shows one CoatLink and not two.
 
-`CoatLink.xml`, verbatim, with the same forward-slash path:
-
-```xml
-<ClassArray.ExtraMenuItem>
-	<ExtraMenuItem>
-		<MenuPath>Scripts</MenuPath>
-		<MenuItem>CoatLink</MenuItem>
-		<inRoom></inRoom>
-		<inSection></inSection>
-		<Command>script:C:/Users/you/Documents/3DCoat/UserPrefs/Scripts/CoatLink/CoatLink_Setup.py</Command>
-	</ExtraMenuItem>
-</ClassArray.ExtraMenuItem>
-```
-
 Then start Blender, enable **CoatLink** and press **Detect**.
 
-The two XML files are the fiddly part - every path in them has to be yours - so
-`python coat_side/CoatLinkInstall.py` will write both for you once the scripts are in place.
+The extension writes its own tool-button file and menu entry on its first start, so there is
+no XML to write by hand.
 
 ## Explicit paths
 
 When detection is not enough:
 
-* PowerShell: `-BlenderAddons`, `-CoatScripts`, `-CoatDir`, plus `-BlenderOnly` / `-CoatOnly`
-  for one half
-* bash: the same three in that order, or `BLENDER_ADDON_DIR`, `COAT_SCRIPTS_DIR`, `COAT_DIR`
-* Python: `--scripts`, `--coat`, `--uninstall`
+* PowerShell: `-BlenderAddons`, `-CoatScripts`, plus `-BlenderOnly` / `-CoatOnly` for one half
+* bash: the same two in that order, plus `--blender-only` / `--coat-only`, or
+  `BLENDER_ADDON_DIR` and `COAT_SCRIPTS_DIR`
+* Python: `--addons`, `--scripts`, `--blender-only`, `--uninstall`
+
+A 3D-Coat program folder is still accepted from older command lines and is not used: nothing
+is written there.
 
 ### When the folders are somewhere else
 
@@ -89,12 +78,11 @@ A `python.exe` on `PATH` may be the Windows Store stub, which opens the Store an
 nothing; the doors refuse that path and any candidate that cannot actually run, instead of
 quietly doing nothing.
 
-For what is left, four environment variables - and the `.cmd` doors read them too, so a
+For what is left, three environment variables - and the `.cmd` doors read them too, so a
 double-click needs no arguments:
 
 * `COATLINK_DOCS` - the Documents folder, when Windows' answer is not where 3D-Coat's data is
 * `COATLINK_PYTHON` - the Python to run the installer with, when 3D-Coat's own is not found
-* `COATLINK_COAT_DIR` (or `COAT_DIR`) - the 3D-Coat program folder, for the button icons
 * `COATLINK_PREFS` - the user folder outright, e.g. `D:\3DCoat-User\3DCoat\UserPrefs`
 
 ## Uninstalling
@@ -103,7 +91,9 @@ double-click needs no arguments:
 `python coat_side/CoatLinkInstall.py --uninstall` (the one double-click downloader only
 installs; use one of these to take it out again).
 
-It removes its own scripts, its two XML files and the icons it added, clears the launcher
-record it wrote into 3D-Coat's `CoatLink.json` (leaving your panel settings in that file
-alone), and deletes nothing else.  Files another extension or you put in the same folders are
-left untouched - a test asserts exactly that.
+`install.sh` and `install.ps1` handle both halves unless told otherwise.  `install.cmd` and the
+Python installer handle the 3D-Coat half; add `--addons <folder>` to include Blender.  Each
+removes the scripts and menu files CoatLink installed and its line in `startup.txt`.  Panel
+settings, models in the exchange folder and any file it did not install stay where they are.
+If one step fails, the files already changed are put back and the exit status is 1.  The
+same applies to an install.

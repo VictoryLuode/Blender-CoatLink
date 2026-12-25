@@ -39,7 +39,7 @@ grep -q "Traceback\|No such file\|not found" "$TMP/install.log" \
     && check "the installer reported no problem" no "$(cat "$TMP/install.log")" \
     || check "the installer reported no problem" yes
 
-for name in __init__.py applink.py bridge.py receipts.py transfer.py ui.py watcher.py; do
+for name in __init__.py applink.py bridge.py geometry.py inbox.py receipts.py transfer.py ui.py watcher.py; do
     [ -f "$ADDONS/coatlink/$name" ] && check "installed coatlink/$name" yes \
         || check "installed coatlink/$name" no
 done
@@ -113,6 +113,7 @@ bash "$REPO/install.sh" "$ADDONS" "$SCRIPTS" "$COAT" > /dev/null 2>&1
 [ -f "$ADDONS/coatlink/__init__.py" ] && check "a second install is harmless" yes \
     || check "a second install is harmless" no
 
+source "$REPO/tests/check_uninstall.sh" bash
 if [ "$failed" -eq 0 ]; then
     echo
     echo "BLENDER INSTALL SMOKE TEST PASSED"

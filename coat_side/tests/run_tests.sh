@@ -19,6 +19,9 @@ if [ -z "$PY" ] || [ ! -f "$PY" ]; then
 fi
 
 cd "$REPO"
+WORK="$(mktemp -d "${LOCALAPPDATA:-/tmp}/coatlink_coat_test.XXXXXX")" || exit 1
+export COAT_PYTHON="$PY"
+isolate_profile "$WORK" || exit 1
 failed=0
 run() {
     echo "──────────────── $* ────────────────"
@@ -27,17 +30,9 @@ run() {
 }
 
 run coat_side/tests/check_coat_api.py
-run coat_side/tests/test_coat_side.py
-run coat_side/tests/test_coat_tools.py
-run coat_side/tests/test_idle_draw.py
-run coat_side/tests/test_panel_probe.py
-run coat_side/tests/test_tree_report.py
-run coat_side/tests/test_coatlink_extension.py
-run coat_side/tests/test_coatlink_install.py
-run coat_side/tests/test_coat_install_location.py
-run coat_side/tests/test_scoped_send.py
-run coat_side/tests/test_import_unparent.py
-run coat_side/tests/test_replace_linked.py
+for script in coat_side/tests/test_*.py; do
+    run "$script"
+done
 echo "──────────────── install smoke test ────────────────"
 bash coat_side/tests/test_install.sh || failed=1
 echo

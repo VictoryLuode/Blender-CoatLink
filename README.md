@@ -7,18 +7,18 @@ baking, no texture nodes, no scene surgery.
 <img src="docs/images/blender-menu.png" width="300" alt="The CoatLink menu, opened from the single CoatLink button in Blender's top bar">
 <img src="docs/images/3dcoat-panel.jpg" width="620" alt="The CoatLink panel in 3D-Coat: export range, Export/Import, Selected To Voxel, export options, setup and status">
 
-<sub>The CoatLink menu in Blender's top bar &nbsp;·&nbsp; the CoatLink panel in 3D-Coat.  Both carry
-the same sections in the same order.</sub>
+<sub>The CoatLink menu in Blender's top bar &nbsp;·&nbsp; the CoatLink panel in 3D-Coat.  The
+screenshots show an earlier version, so some labels differ.</sub>
 
 * one **CoatLink** button in Blender's top bar and one panel in 3D-Coat - both carry the same
   sections in the same order with the same words
-* `Export` / `Import` in both directions.  Objects keep their names, their materials and their
-  place in the outliner; nothing in your scene is renamed, joined or deleted
+* `Export` / `Import` in both directions.  A return updates the object it came from only when
+  that is safe, and arrives as a separate object when it is not
 * units and axes are read from 3D-Coat itself, so 2 m in Blender is 2 m in 3D-Coat
 * optional `Send to origin`: hand the model to 3D-Coat's world origin instead of from where it
   sits in the scene - and take it back to the same place when it returns
-* optional voxel remesh on send (over the exported copy only), and one-click `Selected To Voxel` in
-  3D-Coat that converts what the Sculpt Tree is showing
+* optional voxel remesh on send (over the exported copy only), and `Selected To Voxel` in
+  3D-Coat for the nodes selected in the Sculpt Tree
 
 ## Install
 
@@ -89,21 +89,24 @@ at the end of the Sculpt and Paint tool lists.  To take it all back out:
 `install.cmd --uninstall` (or `.\install.ps1 -Uninstall`, `./install.sh --uninstall`,
 `python CoatLinkInstall.py --uninstall`) - it removes its own files and nothing else.
 
-Copying the files by hand, explicit install paths and the XML 3D-Coat needs:
+Copying the files by hand and explicit install paths:
 [docs/install.md](docs/install.md).
 
 ## Use
 
-1. `Export range` picks the selected objects (default) or every visible one.  `Import as` picks how
-   3D-Coat opens it - `Sculpt Object (voxel)` by default.  `Remesh on send` can voxel-remesh
-   the exported copy only; the scene, the names and your own modifiers stay as they are.
+1. `Export range` picks the selected objects (default) or every visible one, and the lines at the
+   end of `Export options` show what will be sent.  `Import as` picks how 3D-Coat opens it -
+   `Sculpt Object` by default.  `Remesh on send` (off by default, sculpt modes only) remeshes
+   the exported copy; the scene, the names and your own modifiers stay as they are.
 2. **`Export`**.  If 3D-Coat is not running, the job waits in the exchange folder until it is -
    `Start 3D-Coat` is right there in the menu.
 3. Work in 3D-Coat, then **`File > Export To > CoatLinkBridge`** (or `Bring object back`).
-   With **Auto receive** on, the model is imported within ~2 s and merged into the object it
-   came from: same name, same materials, same place in the outliner, new geometry.  **Replace in
-   place** (on by default) is what does that: switched off, a return arrives as an object of its
-   own and nothing already in the scene is written over.  **Shaders as materials** (also on by
+   With **Auto receive** on, the model is imported within a few seconds.  With **Replace in
+   place** on (the default) it updates the object it came from, keeping its origin, UVs,
+   materials and children, as long as that object is unchanged since the send and the topology
+   is the same.  After sculpting, the topology usually differs: the return then arrives as a
+   separate object and Status says why.  `Apply return to active…` puts it on a mesh you
+   choose, and `Restore previous mesh` undoes an update.  **Shaders as materials** (also on by
    default) gives each returning object a material named after the 3D-Coat shader it was sent
    with - a sculpt shader is display shading that 3D-Coat's exporters never write, so the
    assignment is carried beside the model instead.  Where the shader library holds two presets
@@ -114,11 +117,9 @@ Copying the files by hand, explicit install paths and the XML 3D-Coat needs:
    travel, so what 3D-Coat shows on screen is approximated, not reproduced.
 
 From the 3D-Coat side, `Export` hands over **the nodes selected in the Sculpt Tree plus their
-children** - one node or several, as picked there (`Export range: Visible objects` uses 3D-Coat's own export
-instead - the only route that can
-carry textures), and `Selected To Voxel` converts everything the tree is showing.  It does that by
-pressing 3D-Coat's own S/V badge - the conversion you would do by hand - and accepts the
-dialog for you, so a scene converts from one click.
+children** - one node or several.  `Export range: Visible objects` uses 3D-Coat's own export
+instead.  Both send geometry only, no textures.  `Selected To Voxel` converts the selected
+nodes and their children by pressing 3D-Coat's own S/V badge, and accepts the dialog for you.
 
 The menu's four sections - `Export options`, `Import options`, `Setup`, `Status` - are fold-out headers,
 the way Blender's own popovers group things.  `Setup` starts folded, everything else open.
@@ -134,7 +135,9 @@ One exchange folder, one file layout, one vocabulary:
     import.txt                 the job: what to load, where to return, how to open it
     CoatLinkBridge/            our folder - everything else lives in here
         run.txt                empty marker: makes the folder a File > Export To target
-        bridge.obj             the model, both directions (one axis rule, one unit rule)
+        bridge_send_<id>.obj   one model per send, with a .coatlink.json record beside it
+        bridge_back_<id>.obj   the same trip coming back through File > Export To
+        bridge_return_<id>.obj a model exported from the 3D-Coat panel
         export.txt             written by 3D-Coat when it hands a model back
         pull-history.json      what was already imported, so a restart does not repeat it
     CoatLink_AfterImport.py    run after the import: drops 3D-Coat's wrapper node
@@ -146,15 +149,14 @@ name was the confusing part.  A build from before the rename left its folder beh
 `CoatLink/`; it is not touched, but its marker goes so the old name drops out of the menu, and
 anything 3D-Coat handed back into it is still pulled.
 
-Nothing else is written, and only files inside one of our own folders (`CoatLinkBridge`, plus
-the pre-rename `CoatLink`) are ever touched -
-with one exception: the job file `import.txt`.  3D-Coat polls that file only at the exchange
-root, and the official Blender AppLink queues its jobs in the very same file (its own source
-writes the model path first).  The two add-ons can therefore stay enabled side by side, but
-not send at the same instant: whichever writes last owns the queue.  CoatLink says so in the
-log when it replaces a job that was not its own, and it never imports or deletes a job
-pointing outside its own folder.  Measurements, the two exchange roots and the differences
-from the official AppLink: [docs/protocol.md](docs/protocol.md).
+Only files inside one of our own folders (`CoatLinkBridge`, plus the pre-rename `CoatLink`)
+are ever imported, with one shared file: the job `import.txt`.  3D-Coat polls that file only
+at the exchange root, and the official Blender AppLink queues its jobs there too.  CoatLink
+never overwrites a job that is already waiting: its own send waits in line until the file is
+free, or until you press `Take over queue…`, which moves the other job to a `paused-` folder.
+Models stay in the exchange folder after a trip; delete old ones there when you no longer
+need them.  Measurements, the two exchange roots and the differences from the official
+AppLink: [docs/protocol.md](docs/protocol.md).
 
 ## Requirements
 
@@ -175,8 +177,8 @@ so:
   *surface* mode (S in the Sculpt Tree).  `Selected To Voxel` in the panel is the reliable route; the
   cause has not been identified.
 * **No live round trip has been run on this release.**  Both suites run headless against a
-  stand-in host; `tests/live_roundtrip.sh` exists for a real one and records the exact job
-  file it wrote, which is the evidence the earlier attempts were missing.
+  stand-in host; `tests/live_roundtrip.sh` runs a real one and only exits 0 when the model
+  came back at the right size and place.
 * **The reduction percentage is an estimate**, and `Selected To Voxel` accepts the conversion
   dialog's defaults - so one object cannot be skipped mid-run.
 * **The tool buttons have no icon of their own**: a button icon has to be written into
@@ -192,7 +194,8 @@ The full list, including what is deliberately not shipped:
 tests/run_tests.sh                                   # Blender side, headless
 coat_side/tests/run_tests.sh                         # 3D-Coat side, stand-in host
 tests/test_coat_export.sh path/to/real-export.obj     # the return leg on a file 3D-Coat wrote
-tests/live_roundtrip.sh 900                           # the real thing: both apps open
+tests/live_roundtrip.sh 900                           # the real thing: 3D-Coat open, this build installed
+./verify.sh                                           # versions, syntax, both suites, packaging
 ```
 
 No 3D-Coat and no Blender GUI are needed for the suites: the Blender tests drive throwaway
@@ -200,9 +203,8 @@ script and exchange folders, and the 3D-Coat tests run against a stand-in `coat`
 3D-Coat's own Python.  The scripts pick the newest Blender build and 3D-Coat's bundled Python
 themselves; `BLENDER=`, `COAT_PYTHON=` and `COAT_DIR=` override.
 
-Current counts: Blender main suite **301/301** plus every regression script and both installer
-smoke tests; 3D-Coat logic **223/223**, tools **30/30**, tree report **12/12**, installer
-checks, API stub check, idle-redraw check and probe dry run.
+Both runners end with an `ALL … TESTS PASSED` line and a non-zero exit status when anything
+fails.  Neither replaces a live round trip.
 
 ## License
 

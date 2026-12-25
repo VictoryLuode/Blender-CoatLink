@@ -9,12 +9,12 @@ with tempfile.TemporaryDirectory() as tmp:
     lib = importlib.import_module('CoatLinkLib')
     panel = lib.CoatLinkPanel()
     items = panel.ui()
-    assert any('Export scope: selected node + descendants' in s for s in items)
-    assert not any(s.startswith('Textures,') for s in items)
-    assert 'RemoveLauncher' not in items
-    assert not any(lib.REOPEN_HINT in s for s in items)
-    assert any('geometry only' in s for s in items)
-    items = panel.ui()
-    assert 'RemoveLauncher' in items
-    assert any(lib.REOPEN_HINT in s for s in items)
-print('PASS native layout: explicit subtree scope, no unsupported texture control, maintenance hidden by default')
+    assert "##Selected nodes and descendants" in items
+    assert "##Geometry only" in items and "ReductionPercent,[0,99]" in items
+    assert not any(s.startswith("Textures,") for s in items)
+    assert "RemoveLauncher" in items and "CopyFullDetails" in items
+    assert items == panel.ui()
+    assert [entry for entry in items if entry in (
+        "#Export options", "#Import options", "#Setup", "#Status")] == [
+        "#Export options", "#Import options", "#Setup", "#Status"]
+print("PASS native layout and stable repeated draws")

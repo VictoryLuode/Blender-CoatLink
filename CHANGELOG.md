@@ -1,18 +1,42 @@
 # Changelog
 
-## Unreleased
+## v0.2.2
 
-* Add 3D-Coat-side `Replace in place` (off by default) to manual CoatLink imports.
-  Only previously registered leaf objects can be replaced; unregistered names,
-  ambiguous matches and branches are preserved. New imports are validated before
-  old objects are removed. Automatic AppLink replacement remains unavailable
-  until the import callback can reliably identify newly created objects.
-* Add Blender-side `Import at cursor` (off by default): import new objects with
-  their combined bounding-box centre at the 3D cursor, preserving relative
-  positions and leaving existing linked objects untouched. Overrides `Replace in place`.
-* Validation: real Blender 5.2.2 headless OBJ import regression passes; the
-  repository verification and 3D-Coat stand-in-host suites pass. Installation
-  into the user host and a live dual-host round trip are still pending.
+Update both halves together: transfers now use one file per trip, and a 0.2.1 half on the
+other side does not write the records this one needs.
+
+* **A return only updates the object it came from.**  Each send records the file, scene,
+  object and mesh it left with.  A return is applied when all of them still match and the
+  topology is unchanged; it then moves the vertices and keeps the origin, transform,
+  children, UVs and materials.  Anything else (edited since, new topology, shape keys,
+  weights, constraints, applied modifiers or remesh, another file, unlinked, duplicated)
+  arrives as a separate object with the reason in Status.
+* **Status offers the next step:** `Review copies`, `Keep as copies`, `Apply return to
+  active…`, and `Restore previous mesh` after an update.
+* **No lost or repeated transfers.**  Every trip has its own model file.  A second send, or
+  one that finds another AppLink's job, waits in line instead of overwriting it; `Take over
+  queue…` moves the other job to a `paused-` folder.  A model that is still being written is
+  left until it stops changing, and a failed import leaves the scene and the notification
+  as they were.  `Force re-read` re-imports the last return of this Blender session.
+* **`Remesh on send` is off by default** and only applies to the sculpt modes.  Automatic
+  voxel size follows each object's world size, with a `Resolution` choice.
+* **Export options show what will be sent:** mesh count, size, unit source and remesh size.
+  With nothing selected, Export is disabled instead of sending every visible object.
+* **3D-Coat side:** Import takes only a job Blender queued; `Replace in place` (manual
+  imports, off by default) replaces only a registered leaf object; user groups that share
+  the import's name are left alone; exports carry geometry only, for paint objects too.
+* **Installing and uninstalling** check both halves first, restore the previous files if
+  anything fails, and remove only CoatLink's own files.
+* **`Copy details` hides local paths;** `Copy full details` includes them.
+* Add Blender-side `Import at cursor` (off by default).
+* Add experimental macOS support.  It has not had a confirmed round trip.
+* Importing into a scene with thousands of objects no longer searches all of them for every
+  returned object.
+* `verify.sh` covers both halves, and `tests/live_roundtrip.sh` now fails on a timeout, a
+  missing receipt or a wrong size or position, and never clears an exchange that is in use.
+
+Validation: both offline suites pass (Blender 5.3 headless, 3D-Coat's own Python against a
+stand-in host).  This version has not had a live round trip.
 
 ## v0.2.1
 

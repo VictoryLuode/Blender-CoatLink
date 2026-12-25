@@ -21,6 +21,25 @@ fs_type_of() {
     esac
 }
 
+native_path() {
+    if command -v cygpath >/dev/null 2>&1; then
+        cygpath -m "$1"
+    else
+        printf '%s\n' "$1"
+    fi
+}
+
+# Include extensions and Documents. Redirecting Blender scripts alone is insufficient.
+isolate_profile() {
+    local root
+    root="$(native_path "$1")" || return 1
+    mkdir -p "$root/home/Documents" "$root/extensions" "$root/config" "$root/scripts/addons" || return 1
+    export HOME="$root/home" USERPROFILE="$root/home" COATLINK_DOCS="$root/home/Documents"
+    export BLENDER_USER_RESOURCES="$root/resources" BLENDER_USER_EXTENSIONS="$root/extensions"
+    export BLENDER_USER_CONFIG="$root/config" BLENDER_USER_SCRIPTS="$root/scripts"
+    export PYTHONUTF8=1 PYTHONDONTWRITEBYTECODE=1
+}
+
 # newest Blender executable
 find_blender() {
     if [ -n "${BLENDER:-}" ] && [ -f "$BLENDER" ]; then
@@ -31,6 +50,13 @@ find_blender() {
     if shopt -q nullglob; then had_nullglob=1; fi
     shopt -s nullglob
 
+    if [[ "$(uname -s)" == Darwin ]]; then
+        local binary
+        for binary in /Applications/Blender*.app/Contents/MacOS/Blender "$HOME"/Applications/Blender*.app/Contents/MacOS/Blender; do
+            if [ -x "$binary" ]; then printf '%s\n' "$binary"; return 0; fi
+        done
+        return 1
+    fi
     local -a all=()
     local drive
 
@@ -114,7 +140,7 @@ find_coat_python() {
     local had_nullglob=0
     if shopt -q nullglob; then had_nullglob=1; fi
     shopt -s nullglob
-    local -a group=( "$HOME"/Documents/3DCoat/python-*/python.exe )
+    local -a group=( "$HOME"/Documents/3DCoat*/python-*/python.exe "$HOME"/3DCoat*/python-*/bin/python3 "$HOME"/Documents/3DCoat*/python-*/bin/python3 )
     if [ "$had_nullglob" -eq 0 ]; then shopt -u nullglob; fi
     if [ ${#group[@]} -eq 0 ]; then return 1; fi
     printf '%s\n' "${group[@]}" | sort -V | tail -1

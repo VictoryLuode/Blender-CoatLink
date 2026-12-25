@@ -1,22 +1,23 @@
 #!/usr/bin/env bash
 # Live round trip against the real, running 3D-Coat.
 #
-#   tests/live_roundtrip.sh [timeout-seconds] [path/to/blender.exe]
+#   tests/live_roundtrip.sh [timeout-seconds] [path/to/blender.exe] [--origin]
 #
-# Pass --origin through to the Blender script to also exercise "Send to origin":
-#   tests/live_roundtrip.sh --origin
+# Uses the REAL user script folder (this checkout has to be installed there, on both
+# sides) and the REAL exchange folder, and never writes user preferences.  The exchange
+# is the one the add-on itself detects; COATLINK_EXCHANGE overrides it.
 #
-# Uses the REAL user script folder (the add-on is installed there) and the REAL
-# exchange folder, and never writes user preferences.
+# Exit status: 0 passed, 1 failed or timed out, 2 not started.  Only a 0 is evidence.
 
 set -euo pipefail
 
 TIMEOUT=""
 BLENDER_ARG=""
-ORIGIN=""
+EXTRA=()
 for arg in "$@"; do
     case "$arg" in
-        --origin) ORIGIN="--origin" ;;
+        --origin) EXTRA+=(--origin) ;;
+        --*) echo "unknown option $arg" >&2; exit 2 ;;
         *)  if [ -z "$TIMEOUT" ]; then TIMEOUT="$arg"
             elif [ -z "$BLENDER_ARG" ]; then BLENDER_ARG="$arg"
             fi ;;
@@ -31,25 +32,22 @@ if [ -z "$BLENDER" ]; then
     echo "no Blender found - pass one: live_roundtrip.sh <timeout> /path/to/blender.exe" >&2
     exit 2
 fi
-WIN_REPO="$(cygpath -w "$REPO")"
-WORK="$(mktemp -d "${LOCALAPPDATA:-/tmp}/coatlink_live.XXXXXX")"
-WIN_WORK="$(cygpath -w "$WORK")"
-EXCHANGE="$(cygpath -w "$HOME/Documents/AppLinks/3D-Coat/Exchange")"
+if [ -n "${COATLINK_EXCHANGE:-}" ]; then
+    EXTRA+=(--exchange "$(native_path "$COATLINK_EXCHANGE")")
+fi
+REPORT="$(native_path "$(mktemp -d "${LOCALAPPDATA:-/tmp}/coatlink_live.XXXXXX")")/report.json"
 
 echo "blender : $BLENDER"
-echo "exchange: $EXCHANGE"
 echo "timeout : ${TIMEOUT}s"
-echo "origin  : ${ORIGIN:-off}"
 echo
 
-# Fail fast: 3D-Coat has to be running and in front, or the job just sits there.
-if ! tasklist 2>/dev/null | grep -qi "3dcoatgl64.exe"; then
-    echo "3D-Coat is not running - start it, then run this again" >&2
-    exit 2
-fi
-
-"$BLENDER" --background --factory-startup --python "$WIN_REPO\\tests\\live_roundtrip.py" -- \
-    --exchange "$EXCHANGE" --timeout "$TIMEOUT" --report "$WIN_WORK\\report.json" $ORIGIN
+status=0
+"$BLENDER" --background --factory-startup --python-exit-code 1 \
+    --python "$(native_path "$REPO")/tests/live_roundtrip.py" -- \
+    --timeout "$TIMEOUT" --report "$REPORT" ${EXTRA[@]+"${EXTRA[@]}"} || status=$?
 
 echo
-echo "report: $WIN_WORK\\report.json"
+echo "report: $REPORT"
+# Blender can exit 0 without running the script at all: no report is not a pass.
+if [ "$status" -eq 0 ] && [ ! -f "$REPORT" ]; then status=1; fi
+exit "$status"

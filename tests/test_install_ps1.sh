@@ -137,6 +137,7 @@ for version in 3.6 4.0 4.1 4.2 4.3 4.4 4.5 5.0 5.1 5.2 5.9 backup; do
         || check "automatic detection leaves $version alone" no
 done
 
+source "$REPO/tests/check_uninstall.sh" ps1
 if [ "$failed" -eq 0 ]; then
     echo
     echo "POWERSHELL INSTALLER TEST PASSED"

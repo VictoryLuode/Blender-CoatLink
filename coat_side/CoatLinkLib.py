@@ -28,6 +28,7 @@ import os
 import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import CoatLinkReceipts as receipts
+import CoatLinkNodes as nodes
 
 try:
     import CoatLinkScopedExport as scoped_export
@@ -36,7 +37,6 @@ except ImportError:  # older install without the helper
 import json
 import re
 import subprocess
-import sys
 import time
 import textwrap
 
@@ -113,10 +113,6 @@ SEND_SCOPE_LABELS = "#Selected objects|#Visible objects"
 KIND_KEY = "export_type"
 KINDS = ("sculpt", "paint")
 KIND_LABELS = "#sculpt object|#paint object"
-
-#: the export dialog's texture folder, and the record written beside a paint export
-TEXTURES_PATH_FIELD = "$ExportOpt::PathForTextures"
-PAINT_MAP_FILE = "paint.json"
 
 #: the export dialog's "export textures" checkbox (documented as an import.txt
 #: option listed in applinks.rst, settable with the CMD module's SetBoolField)
@@ -366,9 +362,12 @@ def is_our_model(root, path):
     what it points at rather than by the file it arrived in.  The pre-rename folder
     counts as ours: a job queued before the rename is still ours to import.
     """
-    folder = os.path.normcase(os.path.normpath(os.path.dirname(os.path.abspath(path))))
+    if os.path.islink(path):
+        return False
+    folder = os.path.normcase(os.path.realpath(os.path.dirname(os.path.abspath(path))))
     for name in app_folder_names():
-        if folder == os.path.normcase(os.path.normpath(os.path.join(root, name))):
+        if (not os.path.islink(os.path.join(root, name))
+                and folder == os.path.normcase(os.path.realpath(os.path.join(root, name)))):
             return True
     return False
 
@@ -393,59 +392,64 @@ def read_import_model(root):
     if not first or first.startswith("["):
         return ""
     model = os.path.normpath(first)
+    if receipts.parse_model(model)[0] in ("back", "return"):
+        return ""
+    if not model.lower().endswith((".obj", ".fbx", ".ply", ".stl")):
+        return ""
     if not is_our_model(root, model):
         log("import.txt names a model outside our own folder - left for its own AppLink: %s" % model)
         return ""
     return model
 
 
-def consume_import(root, model):
-    """Drop Blender's job file once we imported it ourselves, so 3D-Coat's own
-    AppLink poller does not import the same model a second time."""
-    path = import_txt(root)
-    if not os.path.isfile(path) or os.path.normcase(read_import_model(root)) != os.path.normcase(model):
+def consume_import(root, model, expected):
+    """A newly arrived queue entry may reuse the very same model name."""
+    if os.path.normcase(read_import_model(root)) != os.path.normcase(model):
         return False
-    try:
-        os.remove(path)
-    except OSError:
-        return False
-    return True
+    return receipts.consume(import_txt(root), expected)
 
 
 def file_stamp(path):
-    """(size, mtime in ns) - how a freshly written file is told from the last one.
-
-    The exchange files have fixed names, so "the file is there" never means "it was just
-    written": the stamp is what does.
-    """
     try:
-        info = os.stat(path)
+        return receipts.stamp(path)
     except OSError:
         return None
-    return (info.st_size, getattr(info, "st_mtime_ns", int(info.st_mtime * 1000000000)))
 
 
-def write_signal(root, model):
-    folder = ensure_folder(root)
-    with open(signal_path(root), "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(os.path.abspath(model) + "\n")
-    return signal_path(root)
+def write_signal(root, model, names=None, shaders=None, sculpt=True):
+    """Publish metadata first. Never discard a previous unclaimed notification."""
+    ensure_folder(root)
+    kind, batch = receipts.parse_model(model)
+    if kind == "return":
+        owners, settings = {}, {}
+        if sculpt:
+            owners, settings = nodes.returned(sculpt_snapshot(), names or ())
+        settings["coat"] = load_state().get("coat", {})
+        data = {"direction": "to_blender", "id": batch, "owners": owners,
+                "settings": settings, "shaders": shaders or {},
+                "version": receipts.fingerprint(model)}
+        receipts.write(receipts.manifest(model), data)
+    elif kind:
+        raise ValueError("Refusing to publish a Blender send as a return")
+    signal = signal_path(root)
+    text = os.path.abspath(model) + "\n"
+    if not receipts.write(signal, text, exclusive=True):
+        # The native exporter may have already posted this exact path.
+        if signal_matches(signal, model):
+            return signal
+        signal = model + ".ready"
+        if not receipts.write(signal, text, exclusive=True) and not signal_matches(signal, model):
+            raise RuntimeError("Notification busy, model retained")
+    return signal
 
 
-def sent_models(root):
-    """Models sitting in our folder, newest first."""
-    folder = app_folder(root)
-    if not os.path.isdir(folder):
-        return []
-    found = []
-    for name in os.listdir(folder):
-        if not name.lower().startswith(MODEL_NAME.lower() + "."):
-            continue
-        if os.path.splitext(name)[1].lower() not in (".obj", ".fbx", ".ply", ".stl"):
-            continue
-        path = os.path.join(folder, name)
-        found.append((os.path.getmtime(path), path))
-    return [path for _mtime, path in sorted(found, reverse=True)]
+def signal_matches(signal, path):
+    try:
+        with open(signal, encoding="utf-8-sig") as file:
+            queued = file.readline().strip().strip('"')
+        return os.path.normcase(os.path.abspath(queued)) == os.path.normcase(os.path.abspath(path))
+    except (OSError, UnicodeError):
+        return False
 
 
 # --------------------------------------------------------------------------
@@ -816,8 +820,10 @@ def _write_shader_map(root, names=None, model=""):
     _PRESET_FOLDERS.clear()
     del _PRESET_NAMES[:]
     found = volume_shaders(names)
+    batched = receipts.parse_model(model)[0] == "return"
     if not found:
-        remove_shader_map(root)
+        if not batched:
+            remove_shader_map(root)
         log("shader map: nothing recorded (%d node(s) checked)" % len(names))
         return {}
     nodes = {}
@@ -834,6 +840,8 @@ def _write_shader_map(root, names=None, model=""):
         if preset_name:
             entry["preset"] = preset_name
         nodes[name] = entry
+    if batched:
+        return nodes
     data = {"generated": time.strftime("%Y-%m-%d %H:%M:%S"),
             "model": os.path.basename(model or model_path(root, EXPORT_FORMAT)),
             "nodes": nodes}
@@ -933,10 +941,7 @@ def save_state(data):
         merged = load_state()
         merged.update(data)
         os.makedirs(os.path.dirname(state_path()), exist_ok=True)
-        temporary = state_path() + ".tmp"
-        with open(temporary, "w", encoding="utf-8", newline="\n") as handle:
-            json.dump(merged, handle, indent=2)
-        os.replace(temporary, state_path())
+        receipts.write(state_path(), merged)
         return True
     except Exception:
         return False
@@ -948,114 +953,108 @@ def reduction_percent():
         value = int(load_state().get(REDUCTION_KEY, 0))
     except (TypeError, ValueError):
         return 0
-    return max(0, min(100, value))
+    return max(0, min(99, value))
 
 
-def flatten_imported_group(element):
-    """Move an imported file's children up to the sculpt root and drop the wrapper.
-
-    3D-Coat wraps an imported file in a node named after it (bridge.obj ->
-    "bridge"); Blender has no such node, so the sculpt tree stops matching the
-    outliner.  Only that wrapper is removed - the imported objects are moved, never
-    deleted, and nothing else in the tree is touched.  Returns the names moved.
-    """
-    try:
-        root = coat.Scene.sculptRoot()
-    except Exception as exc:
-        log("could not read the sculpt root: %s" % exc)
+def flatten_imported_group(group):
+    """Only called for a fresh, empty wrapper with a confirmed import handle."""
+    if not group or nodes.geometry_present(group):
         return []
-    group = element
-    try:
-        if group is None or group.childCount() == 0:
-            group = element.parent() if element is not None else None
-    except Exception:
-        group = None
-    if group is None or group is root:
+    root = coat.Scene.sculptRoot()
+    if group == root or group.parent() != root:
         return []
+    children = [group.child(i) for i in range(group.childCount())]
     moved = []
-    # always take the first child and append it: that keeps the order Blender has,
-    # and the live index cannot skip one (the group shrinks as they leave it)
-    while True:
-        try:
-            if group.childCount() == 0:
-                break
-            child = group.child(0)
-        except Exception:
-            break
-        if child is None:
-            break
-        # the index 3D-Coat wants for "append" is not documented: try both and let
-        # parent() say whether it worked
-        reached = False
-        for target_index in (-1, root.childCount()):
+    for child in children:
+        for index in (-1, root.childCount()):
             try:
-                child.moveTo(root, target_index)
+                child.moveTo(root, index)
+                if child.parent() == root:
+                    moved.append(_element_name(child))
+                    break
             except Exception:
                 continue
-            try:
-                reached = child.parent() is root
-            except Exception:
-                reached = True
-            if reached:
-                break
-        if not reached:
-            log("could not unparent %s" % (_element_name(child) or "?"))
-            break
-        moved.append(_element_name(child) or "?")
-    try:
-        if group.childCount() == 0:
-            group.remove()
-    except Exception:
-        pass
-    if moved:
-        log("unparented %s from the import group" % ", ".join(moved))
+    if children and len(moved) == len(children) and not group.childCount():
+        group.remove()
     return moved
 
 
 def sculpt_snapshot():
-    """Snapshot nodes before an explicit import; failure disables replacement."""
+    """Snapshot nodes before an explicit import. Failure disables replacement."""
+    def walk(node, depth):
+        if depth > 128:
+            raise RuntimeError("tree depth limit")
+        found.append(node)
+        for i in range(node.childCount()):
+            walk(node.child(i), depth + 1)
+    found = []
     try:
-        found = []
-        def walk(node, depth=0):
-            if depth > 128:
-                raise RuntimeError('tree depth limit')
-            found.append(node)
-            for i in range(node.childCount()):
-                walk(node.child(i), depth + 1)
-        walk(coat.Scene.sculptRoot())
+        walk(coat.Scene.sculptRoot(), 0)
         return found
     except Exception as exc:
-        log('could not snapshot import identity: %s' % exc)
+        log("could not snapshot import identity: %s" % exc)
         return None
 
 
-def finish_linked_import(root, element, model, replace=False, previous=None):
-    """Use the exact helper Blender queued, shared with the automatic import path.
-
-    Older senders without this helper remain additive: never guess ownership.
-    The node returned by importMesh is the proof of which objects just arrived.
-    """
-    if previous is None or element is None or element in previous:
-        return [], ['linked replacement unavailable: import identity not confirmed']
-    group = element
-    if element.childCount() == 0:
-        parent = element.parent()
-        if parent is not None and parent not in previous:
-            group = parent
-    incoming = ([group.child(i) for i in range(group.childCount())]
-                if group.childCount() else [element])
-    # Only a wrapper known to have been created by this import may be removed.
-    moved = flatten_imported_group(group) if group.childCount() else []
+def finish_linked_import(root, element, model, replace=False, previous=None, job=None):
+    """Never execute a script from the shared queue for a manual import."""
+    stem = os.path.splitext(os.path.basename(model))[0]
+    group, incoming = nodes.imported(element, previous, stem)
+    names = [_element_name(node) or stem for node in incoming]
+    moved, notes = [], []
     try:
-        import runpy
-
-        helper = runpy.run_path(os.path.join(root, 'CoatLink_AfterImport.py'),
-                                run_name='coatlink_manual_import')
-        finish = helper['finish_nodes']
+        if group is not None:
+            moved = flatten_imported_group(group)
+        notes.extend(nodes.finish(incoming, previous, job, replace=replace))
     except Exception as exc:
-        log("linked replacement unavailable; import stays additive: %s" % exc)
-        return moved, ["linked replacement unavailable"]
-    return moved, finish(coat, incoming, model, replace=replace)
+        notes.append("kept separately: %s" % exc)
+    return moved, notes, names
+
+
+def finish_automatic(model, voxelize=False):
+    """AppLink supplies no import handle. Only a unique per-job wrapper is safe."""
+    job = receipts.read_job(model)
+    if not job or not receipts.matches(model, job.get("version")):
+        return 0
+    if receipts.received(model, "3dcoat", job["version"]):
+        return 0
+    stem = os.path.splitext(os.path.basename(model))[0]
+    all_nodes = sculpt_snapshot()
+    if not all_nodes:
+        return 0
+    candidates = [n for n in all_nodes if n.name() == stem]
+    root = coat.Scene.sculptRoot()
+    if len(candidates) != 1 or candidates[0].parent() != root:
+        log("automatic import left untouched: no unique wrapper for this batch")
+        return 0
+    group = candidates[0]
+    incoming = [group.child(i) for i in range(group.childCount())]
+    if (not incoming or len(incoming) != len(job["objects"]) or nodes.geometry_present(group)
+            or any(node.childCount() or not nodes.geometry_present(node) for node in incoming)
+            or not all(nodes.match(incoming, job))):
+        log("automatic import left untouched: unverified volume list")
+        return 0
+    previous = [n for n in all_nodes if n != group and n not in incoming]
+    with receipts.lock(os.path.dirname(model), "receive"):
+        if receipts.received(model, "3dcoat", job["version"]):
+            return 0
+        names = [node.name() for node in incoming]
+        if not receipts.acknowledge(model, "3dcoat", job["version"], names):
+            return 0
+        if voxelize:
+            for node in incoming:
+                try:
+                    if not node.Volume().isVoxelized():
+                        node.Volume().toVoxels()
+                    if not node.Volume().isVoxelized():
+                        log("voxel request did not convert " + node.name())
+                except Exception as exc:
+                    log("voxel request unconfirmed: %s" % exc)
+        moved = flatten_imported_group(group)
+        for note in nodes.finish(incoming, previous, job, replace=False):
+            log(note)
+    coat_settings_info()
+    return len(moved)
 
 
 def send_scope():
@@ -1094,7 +1093,7 @@ def reduction_note():
 
 def set_reduction_percent(value):
     try:
-        value = max(0, min(100, int(value)))
+        value = max(0, min(99, int(value)))
     except (TypeError, ValueError):
         return False
     return save_state({REDUCTION_KEY: value})
@@ -1125,237 +1124,20 @@ def capture_reduction():
     except Exception as exc:
         return "could not read the reduction slider: %s" % exc
     percent = int(round(raw))
-    if percent <= 0 or percent > 100:
+    if percent <= 0 or percent > 99:
         return "reduction read as %s - nothing stored" % raw
     set_reduction_percent(percent)
     return "remembered reduction %d%% from 3D-Coat" % percent
 
 
-#: the export preset this bridge installs into 3D-Coat's own list: the answer to every
-#: question its "Export Objects & Textures" dialog asks a paint export
-EXPORT_PRESET_NAME = "Blender CoatLink"
-
-
-def export_preset_dir():
-    """``…/UserPrefs/ExportPresets`` in the user's 3D-Coat data folder, "" when unknown."""
-    try:
-        data = user_data_dir()
-    except Exception:
-        return ""
-    return os.path.join(data, "UserPrefs", "ExportPresets") if data else ""
-
-
-def _preset_base():
-    """3D-Coat's own Blender App-Link preset, or a minimal one when it is not there.
-
-    Reusing theirs is not laziness: its texture slots (``diffuse``, ``normalmap``,
-    ``metalness``…) are exactly the PBR set the Blender half knows how to wire up, and
-    a future build's slots should come along without this file being edited.
-    """
-    try:
-        root = install_root()
-    except Exception:
-        root = ""
-    if root:
-        base = os.path.join(root, "UserPrefs", "ExportPresets", "BlenderAppLink.xml")
-        try:
-            if os.path.isfile(base):
-                with open(base, "r", encoding="utf-8", errors="replace") as handle:
-                    return handle.read()
-        except OSError:
-            pass
-    return ("<ExportOpt>\n"
-            " <ExportGeometry>true</ExportGeometry>\n"
-            " <ExportTextures>true</ExportTextures>\n"
-            " <TexApproach>RoughnessMetallness</TexApproach>\n"
-            " <ExportResolution>MID-POLY</ExportResolution>\n"
-            " <SwapYZ>false</SwapYZ>\n"
-            " <PathForTextures>%(folder)s</PathForTextures>\n"
-            " <!ExportPreset>%(name)s</!ExportPreset>\n"
-            " <PmsMixer>\n"
-            "  <UseObjectNameAsPreffix>true</UseObjectNameAsPreffix>\n"
-            "  <ExportUvSetsToDifferentFolders>false</ExportUvSetsToDifferentFolders>\n"
-            "  <SkipUVSetNameIfSingle>true</SkipUVSetNameIfSingle>\n"
-            "  <Textures>\n"
-            "   <OneExportTexture><TextureSuffix>diffuse</TextureSuffix><RGB>TEX_COLOR</RGB></OneExportTexture>\n"
-            "   <OneExportTexture><TextureSuffix>normalmap</TextureSuffix><RGB>TEX_TANGENTNORMALMAP</RGB></OneExportTexture>\n"
-            "   <OneExportTexture><TextureSuffix>roughness</TextureSuffix><RGB>TEX_ROUGHNESS</RGB></OneExportTexture>\n"
-            "   <OneExportTexture><TextureSuffix>metalness</TextureSuffix><RGB>TEX_METALL</RGB></OneExportTexture>\n"
-            "  </Textures>\n"
-            " </PmsMixer>\n"
-            "</ExportOpt>\n")
-
-
-def write_export_preset(root=None):
-    """Write this bridge's own export preset into 3D-Coat's preset list.
-
-    The paint route hands the user 3D-Coat's "Export Objects & Textures" dialog, and
-    every question that dialog asks about a paint export - geometry yes, textures yes,
-    textures next to the model, names starting with the object's - is a *preset* in
-    3D-Coat.  A preset the user has to assemble by hand is one more thing to get wrong,
-    so it is generated here, per machine, because it carries our folder as an absolute
-    path.  Presets are read when that dialog opens and are never rewritten by 3D-Coat,
-    so writing this while the application runs is safe.
-    """
-    folder = export_preset_dir()
-    if not folder:
-        return ""
-    try:
-        os.makedirs(folder, exist_ok=True)
-        text = _preset_base()
-        text = re.sub(r"<!ExportPreset>.*?</!ExportPreset>",
-                      "<!ExportPreset>%s</!ExportPreset>" % EXPORT_PRESET_NAME, text, flags=re.S)
-        # the shared exchange root - the one a send writes to, so the one the textures
-        # have to land in.  primary_root() only knows roots that already exist, hence
-        # the fallback: the folder is created by the first send, not by this.
-        try:
-            root = primary_root() or (candidate_roots() or [""])[0]
-        except Exception:
-            root = ""
-        target = app_folder(root) if root else ""
-        wanted = "<PathForTextures>%s</PathForTextures>" % str(target).replace("\\", "/")
-        if "<PathForTextures>" in text:
-            text = re.sub(r"<PathForTextures>.*?</PathForTextures>", wanted, text, flags=re.S)
-        else:
-            marker = "<D></D>"
-            text = (text.replace(marker, marker + "\n " + wanted, 1) if marker in text
-                    else text.replace("</ExportOpt>", " " + wanted + "\n</ExportOpt>", 1))
-        path = os.path.join(folder, EXPORT_PRESET_NAME + ".xml")
-        with open(path, "w", encoding="utf-8", newline="") as handle:
-            handle.write(text)
-        log("export preset %s: textures -> %s" % (EXPORT_PRESET_NAME, target))
-        return path
-    except Exception as exc:
-        log("export preset not written (%s: %s)" % (type(exc).__name__, exc))
-        return ""
-
-
-def apply_textures(on=False):
-    """Set 3D-Coat's own texture export: off for a sculpt send, on for a paint one.
-
-    There is no texture control on the panel, because the two kinds want opposite
-    answers and neither is a matter of taste.  A sculpt export has no UVs for a
-    texture to land on and nothing on the Blender side read the files, so off is the
-    answer - and answering it explicitly matters: leaving the checkbox alone would hand
-    the result over to whatever state 3D-Coat's dialog was left in, and the same click
-    would then produce different folders on different days.  A paint export is the
-    other case: its textures are the whole point, so it asks for them.
-    """
+def apply_textures():
+    """The native exporter shares a dialog with texture export."""
     if CMD is None:
-        return "textures: no CMD api in this build"
-    try:
-        CMD.SetBoolField(TEXTURES_FIELD, bool(on))
-    except Exception as exc:
-        return "textures %s failed: %s" % ("on" if on else "off", exc)
-    return "textures %s" % ("on" if on else "off")
-
-
-def apply_texture_folder(folder):
-    """Point the export dialog's texture folder at ours (paint exports only).
-
-    3D-Coat writes the texture files itself - no API hands them over - so this is the
-    one place their folder is decided.  The setter lives on ``coat.ui`` (the CMD module
-    has SetBoolField only); 3D-Coat's own Autoexport template sets the same field the
-    same way before pressing the dialog's Export.
-    """
-    setter = getattr(getattr(coat, "ui", None), "setEditBoxValue", None)
-    if setter is None:
-        return "textures folder: no ui api in this build"
-    try:
-        if not setter(TEXTURES_PATH_FIELD, folder):
-            return "textures folder not accepted by 3D-Coat"
-    except Exception as exc:
-        return "textures folder failed: %s" % exc
-    return "textures folder %s" % folder
-
-
-def paint_objects():
-    """What the painting room holds: object names, materials and texture sets.
-
-    Read straight from 3D-Coat (``Scene.PaintObjectName`` and its neighbours).  This is
-    the only place the Blender side can learn which material to build: the .mtl a
-    3D-Coat export writes carries empty material names, so nothing in the model itself
-    says it.  Never raises - a name that cannot be read must not stop an export.
-    """
-    scene = getattr(coat, "Scene", None)
-    try:
-        count = int(scene.PaintObjectsCount())
-    except Exception:
-        return None
-    names = []
-    for index in range(count):
-        try:
-            names.append(str(scene.PaintObjectName(index)))
-        except Exception:
-            continue
-    materials = []
-    try:
-        material_count = int(scene.PaintMaterialCount())
-    except Exception:
-        material_count = 0
-    for index in range(material_count):
-        try:
-            materials.append(str(scene.PaintMaterialName(index)))
-        except Exception:
-            continue
-    uv_sets = []
-    try:
-        uv_count = int(scene.PaintUVSetsCount())
-    except Exception:
-        uv_count = 0
-    for index in range(uv_count):
-        try:
-            uv_sets.append(str(scene.PaintUVSetName(index)))
-        except Exception:
-            continue
-    return {"objects": names, "materials": materials, "uv_sets": uv_sets}
-
-
-def paint_map_path(root):
-    """The record beside the model, in our own folder.
-
-    Beside the model, not beside the exchange root: the Blender half looks for it where
-    the model is, exactly as it does for the shader map, and a record one folder up is
-    a record nobody reads.
-    """
-    return os.path.join(app_folder(root), PAINT_MAP_FILE)
-
-
-def remove_paint_map(root):
-    try:
-        os.remove(paint_map_path(root))
-    except OSError:
-        pass
-
-
-def write_paint_map(root, model=""):
-    """Record the painting room's objects, materials and texture sets beside the model.
-
-    Written after a paint export and *removed* when nothing could be read, for the same
-    reason the shader map is: a stale record describing a newer model is worse than no
-    record at all, and the Blender side would build materials out of it in good faith.
-    """
-    try:
-        found = paint_objects()
-        if not found or not (found["objects"] or found["materials"]):
-            remove_paint_map(root)
-            log("paint map: nothing recorded")
-            return {}
-        payload = {
-            "generated": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "model": os.path.basename(model or model_path(root, EXPORT_FORMAT)),
-            "objects": found["objects"],
-            "materials": found["materials"],
-            "uv_sets": found["uv_sets"],
-        }
-        with open(paint_map_path(root), "w") as handle:
-            handle.write(json.dumps(payload, indent=1, sort_keys=True))
-        log("paint map: %d object(s), %d material(s), %d uv set(s)"
-            % (len(payload["objects"]), len(payload["materials"]), len(payload["uv_sets"])))
-        return payload
-    except Exception as exc:
-        log("paint map: not written (%s: %s)" % (type(exc).__name__, exc))
-        return {}
+        raise RuntimeError("no CMD api in this build")
+    CMD.SetBoolField(TEXTURES_FIELD, False)
+    if CMD.GetBoolField(TEXTURES_FIELD):
+        raise RuntimeError("3D-Coat did not disable texture export")
+    return "geometry only"
 
 
 def apply_reduction(percent=None):
@@ -1367,7 +1149,7 @@ def apply_reduction(percent=None):
     never look like success.
     """
     try:
-        percent = reduction_percent() if percent is None else int(percent)
+        percent = reduction_percent() if percent is None else min(99, int(percent))
     except (TypeError, ValueError):
         return "reduction: bad value"
     if percent <= 0:
@@ -1402,6 +1184,8 @@ PANEL_LABELS = {
     "SendScope": "Export range",
     "ReductionPercent": "Reduction percent",
     "CopyDetails": "Copy details",
+    "CopyFullDetails": "Copy full details",
+    "RefreshStats": "Refresh statistics",
     "Detect": "Detect",
     "OpenFolder": "Open folder",
     "StartBlender": "Start Blender",
@@ -1482,6 +1266,15 @@ def scale_to_size(target, only_if_larger=False):
     return "Size %.3f -> %.3f (x%.4f)" % (largest, target, factor)
 
 
+COMPONENT_FILES = ("CoatLink.py", "CoatLinkLib.py", "CoatLinkMenu.py", "CoatLinkNodes.py",
+                   "CoatLinkReceipts.py", "CoatLinkScopedExport.py", "CoatLink_Send.py",
+                   "CoatLink_Pull.py", "CoatLink_Setup.py")
+try:
+    BUILD = receipts.build_id(os.path.dirname(os.path.abspath(__file__)), COMPONENT_FILES)
+except OSError:
+    BUILD = "incomplete"
+
+
 def coat_settings_info():
     """3D-Coat's own size and axis settings, written into the state file so the
     Blender side can match them without anyone typing numbers.
@@ -1493,7 +1286,8 @@ def coat_settings_info():
     SwapYZ is 3D-Coat's "swap the Y and Z scene axes" option (for Z-up
     applications such as Rhino or 3ds Max).
     """
-    info = {}
+    info = {"reported_at": time.time(), "exchange": primary_root(), "menu": _menu_present(MENU_ID),
+            "build": BUILD, "source": os.path.abspath(__file__), "pid": os.getpid()}
     readers = (
         ("scene_scale", lambda: float(coat.Scene.GetSceneScale())),
         ("scene_units", lambda: str(coat.Scene.GetSceneUnits())),
@@ -1505,7 +1299,8 @@ def coat_settings_info():
         except Exception as exc:
             info[key] = None
             log("coat settings: could not read %s (%s)" % (key, exc))
-    save_state({"coat": info})
+    if not save_state({"coat": info}):
+        log("Could not save 3D-Coat settings")
     log("coat settings: scale=%s units=%s swap Y/Z=%s" % (info.get("scene_scale"),
                                                           info.get("scene_units"),
                                                           info.get("swap_yz")))
@@ -1680,7 +1475,10 @@ class CoatLinkPanel(object):
                     and KINDS[int(self.ExportType)] == "paint")
         if not painting:
             items.append("SendScope,[%s]" % SEND_SCOPE_LABELS)
-        items.append("ReductionPercent,[0,100]")
+        items.append("ReductionPercent,[0,99]")
+        if not painting and self.SendScope == 0:
+            items.append("##Selected nodes and descendants")
+        items.append("##Geometry only")
         items.append("---")
         items.append("#Import options")
         items.append("[1]")
@@ -1706,18 +1504,34 @@ class CoatLinkPanel(object):
         if self.ModeLabel:
             items.extend(panel_text_rows(self.ModeLabel, 1))
         items.extend(panel_text_rows(self.status, 2))
+        items.append("RefreshStats")
+        items.append("[1 1]")
         items.append("CopyDetails")
-        items.append("##copies full details, including local paths")
+        items.append("CopyFullDetails")
+        items.append("[1]")
+        items.append("##Full details include local paths")
         if self.QueueLabel:
             items.extend(panel_text_rows(self.QueueLabel, 1))
         items.append("##" + REOPEN_HINT)
         return items
 
     def CopyDetails(self):
-        """Explicit local clipboard action; never called by redraw."""
-        report = "\n".join((PANEL_CAPTION, self.status, self.detail, self.SizeLabel,
-                            getattr(self, "StatsLabel", "Statistics not refreshed"),
-                            self.ModeLabel))
+        self._copy_details(False)
+
+    def CopyFullDetails(self):
+        self._copy_details(True)
+
+    def _copy_details(self, full):
+        info = load_state().get("coat", {})
+        details = [PANEL_CAPTION + " " + BUILD, self.status, self.SizeLabel,
+                   getattr(self, "StatsLabel", "Statistics not refreshed"), self.ModeLabel,
+                   self.QueueLabel, "Menu confirmed: %s" % info.get("menu"),
+                   "Units: %s x %s, swap Y/Z: %s" % (
+                       info.get("scene_units"), info.get("scene_scale"), info.get("swap_yz")),
+                   "Reported: %s" % time.ctime(info.get("reported_at") or 0)]
+        if full:
+            details.extend([self.detail, primary_root(), os.path.abspath(__file__)])
+        report = "\n".join(details) if full else receipts.safe_details(details)
         try:
             if sys.platform == "darwin":
                 subprocess.run(["/usr/bin/pbcopy"], input=report.encode("utf-8"), check=True, timeout=5)
@@ -1731,17 +1545,18 @@ class CoatLinkPanel(object):
             return
         # Preserve the diagnostic readout being copied, rather than replacing it.
         try:
-            coat.ui.showInfoMessage("Details copied (includes local paths)", 2500)
+            coat.ui.showInfoMessage("Full details copied (includes paths)" if full else "Details copied", 2500)
         except Exception:
             pass
 
     def process(self):
         """No host queries or disk reads per frame. Persist actual edits only."""
+        self.ReductionPercent = max(0, min(99, int(self.ReductionPercent)))
         current = (self.ReductionPercent, self.ExportType, self.SendScope,
                    self.ReplaceInPlace)
         if current == self._saved_controls:
             return False
-        values = {REDUCTION_KEY: max(0, min(100, int(self.ReductionPercent))),
+        values = {REDUCTION_KEY: max(0, min(99, int(self.ReductionPercent))),
                   'replace_linked': bool(self.ReplaceInPlace)}
         kind = int(self.ExportType)
         if 0 <= kind < len(KINDS):
@@ -1761,11 +1576,13 @@ class CoatLinkPanel(object):
         Returns (targets, skipped branch count); never raises, bounded.
         """
         targets = []
+        seen = set()
         hidden = [0]
 
         def walk(element, depth=0):
-            if element is None or depth > 8:
+            if element is None or id(element) in seen or depth > 128:
                 return
+            seen.add(id(element))
             try:
                 visible = element.visible()
             except Exception:
@@ -1789,9 +1606,18 @@ class CoatLinkPanel(object):
 
         for element in roots:
             try:
-                walk(element)
+                ancestor = getattr(element, "parent", lambda: None)()
+                depth = 0
+                while ancestor is not None and ancestor != coat.Scene.sculptRoot():
+                    if depth > 128 or not ancestor.visible():
+                        hidden[0] += 1
+                        break
+                    ancestor = ancestor.parent()
+                    depth += 1
+                else:
+                    walk(element)
             except Exception:
-                continue
+                hidden[0] += 1
         return targets, hidden[0]
 
     def _visible_voxel_targets(self):
@@ -1876,7 +1702,10 @@ class CoatLinkPanel(object):
                     via_tree += 1
                     continue
                 volume.toVoxels()
-                converted += 1
+                if element.Volume().isVoxelized():
+                    converted += 1
+                else:
+                    failed += 1
             except Exception:
                 failed += 1
         parts = []
@@ -1967,129 +1796,108 @@ class CoatLinkPanel(object):
     # ---- actions ----------------------------------------------------------
 
     def SendToBlender(self):
-        """Export the current model into our folder and hand Blender the path."""
-        coat_settings_info()
+        """Each click owns a fresh file. A failed export leaves the mailbox alone."""
         root = primary_root()
         if not root:
             self._report("exchange folder not found - press Detect", "")
             return
-        if not ensure_folder(root):
-            self._report("could not create our exchange folder", "")
-            return
-
-        path = model_path(root, EXPORT_FORMAT)
-        signal = signal_path(root)
-        for _attempt in range(2):
-            if os.path.isfile(signal):
-                try:
-                    os.remove(signal)  # never report a stale export as this one
-                except OSError:
-                    pass
-
-        if export_kind() == "paint":
-            self._export_paint(root, path)
-            return
-
-        if send_scope() == "selected":
-            self._export_selected(root, path)
-            return
-
-        exported = self._export_via_applink(path)
-        if exported:
-            write_shader_map(root, model=path)
-            remove_paint_map(root)      # a paint record must not outlive the paint export
-            self._report("Exported to Blender via the AppLink target (visible objects)" + export_note(),
-                         "folder: %s" % app_folder(root))
-            return
-        exported = self._export_direct(path)
-        if exported:
-            write_shader_map(root, model=path)
-            remove_paint_map(root)      # a paint record must not outlive the paint export   # before the signal: see _export_selected
-            write_signal(root, path)
-            self._report("Exported to Blender: %s (visible objects)%s" % (os.path.basename(path), export_note()),
-                         "folder: %s" % app_folder(root))
-            return
-        self._report("Export failed", "use File > Export To > %s, or check the console" % APP_FOLDER)
+        try:
+            coat_settings_info()
+            folder = ensure_folder(root)
+            path = receipts.model(folder, "return", receipts.identifier())
+            sculpt = export_kind() == "sculpt"
+            if sculpt and send_scope() == "selected":
+                return self._export_selected(root, path)
+            if scoped_export is None:
+                raise RuntimeError("Reinstall the export helper")
+            method = "direct"
+            if not self._export_direct(path):
+                if (not sculpt or os.path.exists(signal_path(root)) or os.path.exists(path)
+                        or not self._export_via_applink(path)):
+                    raise RuntimeError("No new model was written")
+                method = "AppLink"
+            groups, faces = scoped_export.inspect_obj(path)
+            names = [label for label in groups if label]
+            shaders = write_shader_map(root, names, path) if sculpt else {}
+            write_signal(root, path, names, shaders, sculpt=sculpt)
+            scope = "visible objects" if sculpt else "paint geometry"
+            self._report("Exported %s (%s, %d faces)%s" % (
+                os.path.basename(path), scope, faces, export_note()), "via %s | %s" % (method, folder))
+        except Exception as exc:
+            self._report("Export failed: %s" % exc, "Earlier returns retained")
 
     def _export_selected(self, root, path):
-        """Send the nodes selected in the sculpt tree, plus their children.
-
-        One node or several: 3D-Coat's own tree selection is what says which, and the
-        mesh extraction takes all_selected explicitly, so nothing else in the scene can
-        leave by accident.  There is deliberately no fallback to the whole-scene export:
-        a bridge that quietly sends more than you selected is worse than one that tells
-        you to select a node.
-        """
         if scoped_export is None:
-            self._report("Export helper missing", "reinstall the 3D-Coat scripts")
-            return
+            raise RuntimeError("Reinstall the export helper")
         try:
-            names, faces, chosen = scoped_export.export_subtree(coat, path, reduction_percent(),
-                                                                MODEL_NAME)
+            names, faces, chosen = scoped_export.export_subtree(coat, path, reduction_percent())
         except Exception as exc:
             self._report("Nothing sent: %s" % exc, "select a node in the Sculpt Tree")
-            log("selected-node export refused: %s" % exc)
             return
-        # the map goes down before the signal: Blender polls the signal every couple of
-        # seconds, and a signal that arrives before the map would arrive with no materials
-        write_shader_map(root, names, path)
-        remove_paint_map(root)          # ditto: this trip is not a paint export
-        write_signal(root, path)
+        shaders = write_shader_map(root, names, path)
+        write_signal(root, path, names, shaders)
         what = "selected node + subtree" if chosen <= 1 else "%d selected nodes + subtrees" % chosen
         collapsed = ""
         if chosen > 1 and len(names) <= 1:
-            # The tree said several nodes and the extraction handed back one object: 3D-Coat
-            # merged them, and nothing on this side can un-merge them.  Saying so is the
-            # difference between a merged model and a send that lost objects.
-            collapsed = (" - 3D-Coat's extraction merged the %d selected nodes into one object"
-                         % chosen)
-            log("selected-node export merged %d nodes into %s" % (chosen, ", ".join(names)))
+            collapsed = " - 3D-Coat merged the %d selected nodes into one object" % chosen
         self._report("Exported %s: %s (%s)%s%s"
                      % (os.path.basename(path), ", ".join(names), what, reduction_note(), collapsed),
                      "%d faces | folder: %s" % (faces, app_folder(root)))
 
     def PullFromBlender(self):
-        """Import the model Blender sent to us: the queue file wins, so we take
-        exactly what Blender asked for rather than whatever is newest."""
+        """Only import an explicit Blender job. Do not fall back to our own return."""
         coat_settings_info()
-        roots = exchange_roots()
-        queued = [(root, read_import_model(root)) for root in roots]
-        queued = [(root, model) for root, model in queued if model and os.path.isfile(model)]
-
-        candidates = queued
-        if not candidates:
-            newest = []
-            for root in roots:
-                for path in sent_models(root):
-                    newest.append((root, path))
-            candidates = sorted(newest, key=lambda item: os.path.getmtime(item[1]), reverse=True)[:1]
-
-        if not candidates:
-            self._report("Nothing to pull", "send a model from Blender first")
+        for root in exchange_roots():
+            model = read_import_model(root)
+            if not model:
+                continue
+            if not os.path.isfile(model):
+                self._report("Waiting for model", os.path.basename(model))
+                return
+            try:
+                with receipts.lock(ensure_folder(root), "receive"):
+                    self._import_job(root, model)
+            except Exception as exc:
+                self._report("Import failed: %s" % exc, "Queue retained for retry")
             return
+        self._report("Nothing to pull", "send a model from Blender first")
 
-        root, model = candidates[0]
+    def _import_job(self, root, model):
+        queue = receipts.fingerprint(import_txt(root))
+        if read_import_model(root) != model:
+            raise RuntimeError("Queue changed")
+        version = receipts.fingerprint(model)
+        job = receipts.read_job(model)
+        if receipts.parse_model(model)[0] == "send" and version != job.get("version"):
+            raise ValueError("Waiting for a matching transfer record")
+        if receipts.received(model, "3dcoat", version):
+            consume_import(root, model, queue)
+            self._report("Already received", os.path.basename(model))
+            return
         previous = sculpt_snapshot()
-        try:
-            receipt_version = receipts.fingerprint(model)
-            element = coat.Scene.importMesh(model)
-        except Exception as exc:
-            self._report("Import failed: %s" % exc, os.path.basename(model))
+        if previous is None:
+            raise RuntimeError("Cannot confirm Sculpt Tree state")
+        element = coat.Scene.importMesh(model)
+        if not receipts.matches(model, version):
+            self._report("Model changed during import", "New version left queued, review scene")
             return
-        unparented, replacement_notes = finish_linked_import(
-            root, element, model, replace=bool(self.ReplaceInPlace), previous=previous)
-        for message in replacement_notes:
+        moved, details, names = finish_linked_import(
+            root, element, model, replace=bool(self.ReplaceInPlace), previous=previous, job=job)
+        for message in details:
             log(message)
-        consumed = consume_import(root, model)
-        name = _element_name(element) or os.path.basename(model)
-        if element is not None:
-            receipts.acknowledge(model, "3dcoat", receipt_version, [name])
-        note = "%s | %s" % ("queue file consumed" if consumed else "queue file left alone",
-                            "unparented %d object(s)" % len(unparented) if unparented
-                            else "no import group to unparent")
-        if replacement_notes:
-            note += " | " + "; ".join(replacement_notes)
-        self._report("Imported %s from %s" % (name, os.path.basename(model)), note)
+        try:
+            confirmed = receipts.acknowledge(model, "3dcoat", version, names)
+        except OSError as exc:
+            log("receipt write failed: %s" % exc)
+            confirmed = False
+        if not confirmed:
+            self._report("Imported, receipt unavailable", "Queue retained, check scene before retry")
+            return
+        consumed = consume_import(root, model, queue)
+        note = "%s | unparented %d object(s)" % (
+            "queue file consumed" if consumed else "queue file left alone", len(moved))
+        self._report("Imported %s from %s" % (", ".join(names), os.path.basename(model)),
+                     " | ".join([note] + details))
 
     def OpenPanel(self):
         """Open the panel: 3D-Coat's own dialog, nothing Qt."""
@@ -2104,13 +1912,18 @@ class CoatLinkPanel(object):
         self._report(scale_to_size(self.TargetSize), "")
 
     def Detect(self):
+        register_menu_item()
+        info = coat_settings_info()
+        self.refresh_stats()
         root = primary_root()
         if not root:
             self._report("no exchange folder found", "start 3D-Coat once so it creates it")
             return
         folder = ensure_folder(root)
-        self._report("Target ready: %s" % APP_FOLDER, folder)
         self.refresh_detail()
+        self._report("%s | %s x%s | menu %s" % (
+            APP_FOLDER, info.get("scene_units") or "unknown units", info.get("scene_scale"),
+            "confirmed" if info.get("menu") else "unconfirmed"), folder)
 
     def OpenFolder(self):
         root = primary_root()
@@ -2164,13 +1977,6 @@ class CoatLinkPanel(object):
             except OSError as exc:
                 self._report("Could not remove %s" % name, str(exc))
                 return
-        for name in os.listdir(CoatLinkMenu.extra_menu_dir() or "."):
-            if name.startswith(MENU_ID + "_") and name.endswith(".xml"):
-                try:
-                    os.remove(os.path.join(CoatLinkMenu.extra_menu_dir(), name))
-                    removed.append(name)
-                except OSError:
-                    pass
         self._report("Launcher removed", "removed %s - run this script again "
                      "(Scripts > CoatLink) to put it back" % ", ".join(removed or ["nothing"]))
 
@@ -2208,64 +2014,11 @@ class CoatLinkPanel(object):
             return False
         if applied[0]:
             log("export settings: %s" % applied[0])
-        return os.path.isfile(signal_path(primary_root()))
-
-    def _export_paint(self, root, path):
-        """Send the painting room's mesh, with its textures, through 3D-Coat's dialog.
-
-        A different export, not a variant of the sculpt one: a painted model carries UVs
-        and textures, the volumes in the Sculpt Tree carry neither.  This is the route
-        3D-Coat's own template uses for the job (PythonAPI/Templates/py_Export/
-        Autoexport.py): ask the dialog for geometry and textures, point its texture
-        folder at the folder the model goes to, then press Export.  It is the only route
-        that carries texture files out at all.
-
-        What the dialog cannot say is which paint object a material belongs to - the .mtl
-        it writes has empty material names - so the names are read from the PaintRoom API
-        and written beside the model for the Blender side to build from.
-
-        The stamped file is what says whether *this* call wrote anything: reporting a
-        previous export as the one just sent is the worst thing this bridge could do.
-        """
-        if CMD is None:
-            self._report("Export failed", "no CMD api in this build")
-            return False
-        before = file_stamp(path)
-        try:
-            notes = [part for part in (apply_reduction(), apply_textures(True),
-                                       apply_texture_folder(app_folder(root))) if part]
-            if notes:
-                log("paint export settings: %s" % " | ".join(notes))
-            CMD.ExportObjectsAndTextures(path)
-            coat.io.step(4)
-        except Exception as exc:
-            log("paint export: %s: %s" % (type(exc).__name__, exc))
-            self._report("Export failed", "3D-Coat's paint export raised - see the log")
-            return False
-        after = file_stamp(path)
-        if after is None or after == before:
-            log("paint export: 3D-Coat wrote nothing to %s" % os.path.basename(path))
-            self._report("Export failed", "no paint model was written - see the log")
-            return False
-        # a shader map describes a sculpt export; this trip is a paint one, so a stale
-        # map must go or the returning model would be given a display shader as well
-        remove_shader_map(root)
-        recorded = write_paint_map(root, model=path)   # before the signal: see _export_selected
-        write_signal(root, path)
-        self._report("Exported paint objects to Blender: %s%s"
-                     % (os.path.basename(path), export_note()),
-                     "folder: %s | %d material(s) recorded"
-                     % (app_folder(root), len((recorded or {}).get("materials", []))))
-        return True
+        return (os.path.isfile(path) and os.path.getsize(path) > 0
+                and signal_matches(signal_path(primary_root()), path))
 
     def _export_direct(self, path):
-        """3D-Coat's own exporter, for the whole scene.
-
-        The file name is fixed, so the previous send left a file of the same name behind:
-        its stamp is what says whether *this* call wrote anything.  Reporting an old model
-        as the one just sent is the worst thing this bridge could do - the artist would get
-        back what they sent minutes ago, and nothing about it would look wrong.
-        """
+        """Request geometry and check that this call actually produced a new file."""
         if CMD is None:
             return False
         before = file_stamp(path)
@@ -2371,7 +2124,10 @@ def register_menu_item():
     except Exception as exc:
         log("could not insert the menu entry: %s" % exc)
         return []
-    log("inserted the menu entry: %s > %s" % (MENU_PATHS[0], MENU_ID))
+    if not _menu_present(MENU_ID):
+        log("Scripts > CoatLink requested, waiting for host confirmation")
+        return []
+    log("verified the menu entry: %s > %s" % (MENU_PATHS[0], MENU_ID))
     return ["menu"]
 
 

@@ -119,7 +119,7 @@ def main():
 
     prefs = bpy.context.preferences.addons["coatlink"].preferences
     check("preferences reachable", prefs is not None)
-    check("a send remeshes out of the box", prefs.remesh is True, prefs.remesh)
+    check("a send preserves topology by default", prefs.remesh is False, prefs.remesh)
     check("with the voxel size left to the add-on", prefs.auto_voxel_size and prefs.manual_voxel_size > 0,
           prefs.manual_voxel_size)
     check("and adaptivity off", prefs.remesh_adaptivity == 0.0, prefs.remesh_adaptivity)
@@ -379,11 +379,14 @@ def main():
         preferences = bpy.context.preferences
         window_manager = type("WindowManager", (), {"clipboard": ""})()
     copy_context = _ClipboardContext()
-    result = coat_ui.COATLINK_OT_copy_details.execute(_FailedAction(), copy_context)
-    check("copy details preserves full diagnostic paths without changing the real clipboard",
-          result == {"FINISHED"}
-          and "Job file:" in copy_context.window_manager.clipboard
-          and "CoatLink" in copy_context.window_manager.clipboard)
+    action = _FailedAction()
+    action.full = False
+    result = coat_ui.COATLINK_OT_copy_details.execute(action, copy_context)
+    check("copy hides local paths", result == {"FINISHED"} and EXCHANGE not in copy_context.window_manager.clipboard
+          and "[local path hidden]" in copy_context.window_manager.clipboard)
+    action.full = True
+    coat_ui.COATLINK_OT_copy_details.execute(action, copy_context)
+    check("full details explicitly includes paths", "Job file:" in copy_context.window_manager.clipboard)
     check("per-object link property registered", hasattr(bpy.types.Object, "coatlink_file"))
     check("timer registered", bpy.app.timers.is_registered(watcher.poll))
     check("defaults to a voxel sculpt object", prefs.mode == "vox")
@@ -429,18 +432,33 @@ def main():
     material.use_nodes = True
     cube.data.materials.append(material)
 
-    # ---- send ----
-    out_path = bridge.send(bpy.context)
+    # Each simple send below simulates 3D-Coat picking up the previous job.
+    # Queue contention is covered separately in test_transfer_batches.py.
+    from coatlink import receipts
+    out_path = ""
+    def send_cycle(context):
+        nonlocal out_path
+        for task in (applink.import_txt(EXCHANGE), applink.import_shim_path(EXCHANGE)):
+            receipts.discard(task)
+        out_path = bridge.send(context)
+        return out_path
+
+    def expected_helper(voxelize):
+        stem = os.path.splitext(os.path.basename(out_path))[0]
+        source = read(applink.AFTER_IMPORT_SOURCE).replace('MODEL_STEM = "bridge"', 'MODEL_STEM = ' + repr(stem))
+        return source.replace("VOXELIZE = False", "VOXELIZE = True", 1) if voxelize else source
+    out_path = send_cycle(bpy.context)
     check("send writes the model", os.path.isfile(out_path), out_path)
     check("model goes into the CoatLink folder",
           norm(os.path.dirname(out_path)) == norm(applink.app_folder(EXCHANGE)), out_path)
-    check("model has the fixed name bridge.obj", os.path.basename(out_path) == "bridge.obj", out_path)
+    kind, batch = receipts.parse_model(out_path)
+    check("model has a unique send ID", kind == "send" and receipts.valid_id(batch), out_path)
     check("send writes the material library", os.path.isfile(os.path.splitext(out_path)[0] + ".mtl"))
     job = applink.import_txt(EXCHANGE)
     check("send writes import.txt at the root", os.path.isfile(job))
     lines = read(job).splitlines()
-    check("import.txt: model path first", lines[0].endswith(applink.APP_FOLDER + "/bridge.obj"), lines)
-    check("import.txt: return path second", lines[1].endswith(applink.APP_FOLDER + "/bridge_back.obj"), lines)
+    check("import.txt: model path first", norm(lines[0]) == norm(out_path), lines)
+    check("return path second, tied to this transfer", receipts.parse_model(lines[1]) == ("back", batch), lines)
     check("import.txt: the default mode line third", lines[2] == "[vox]", lines)
     check("import.txt: skip flags", lines[3:5] == ["[SkipImport]", "[SkipExport]"], lines)
     check("import.txt: nothing else", len(lines) == 6, lines)
@@ -450,14 +468,12 @@ def main():
     check("import.txt: the after-import script rides along",
           lines[5] == "[pythonfile %s]" % applink._slash(helper), lines)
     check("the helper is written next to the job file", os.path.isfile(helper), helper)
-    check("the helper is the add-on's own file, with only the voxel flag flipped",
-          read(helper) == read(applink.AFTER_IMPORT_SOURCE).replace(
-              "VOXELIZE = False", "VOXELIZE = True", 1))
+    check("helper contains this batch's settings", read(helper) == expected_helper(True))
     check("a voxel import tells the helper to voxelize what arrives",
           "VOXELIZE = True" in read(helper))
     helper_text = read(helper)
     check("the helper names the model file it looks for",
-          'MODEL_STEM = "bridge"' in helper_text, helper_text[:80])
+          "MODEL_STEM = " + repr("bridge_send_" + batch) in helper_text, helper_text[:80])
     check("the helper holds no machine-specific path",
           "C:" not in helper_text and "Users" not in helper_text, helper_text[:200])
     check("the helper would compile inside 3D-Coat",
@@ -474,7 +490,7 @@ def main():
     shim_text = read(shim)
     check("it compiles", bool(compile(shim_text, shim, "exec")))
     check("it names the helper and its own note by absolute path",
-          repr(helper) in shim_text and repr(applink.import_shim_marker(EXCHANGE)) in shim_text,
+          repr(os.path.normpath(helper)) in shim_text and repr(os.path.normpath(applink.import_shim_marker(EXCHANGE))) in shim_text,
           shim_text.splitlines()[:4])
     check("it says it ran before it runs the helper",
           shim_text.index("import.py ran") < shim_text.index("exec(compile("), shim_text[:120])
@@ -484,11 +500,15 @@ def main():
     for stale in (shim_note, helper_note):
         if os.path.isfile(stale):
             os.remove(stale)
+    previous_docs = os.environ.get("COATLINK_DOCS")
     os.environ["COATLINK_DOCS"] = tempfile.mkdtemp(prefix="shim_docs.")
     try:
         exec(compile(shim_text, shim, "exec"), {"__name__": "__main__"})
     finally:
-        del os.environ["COATLINK_DOCS"]
+        if previous_docs is None:
+            del os.environ["COATLINK_DOCS"]
+        else:
+            os.environ["COATLINK_DOCS"] = previous_docs
     check("running it leaves its own note", os.path.isfile(shim_note), shim_note)
     check("with a date in it", read(shim_note)[:4].isdigit(), read(shim_note))
     check("and it reaches the helper, which notes itself too",
@@ -502,21 +522,21 @@ def main():
 
     # a mode that is not voxel must leave the helper exactly as the add-on ships it
     prefs.mode = "uv"
-    bridge.send(bpy.context)
+    send_cycle(bpy.context)
     check("another mode leaves the voxel flag off",
           "VOXELIZE = True" not in read(helper))
     check("so the helper is byte for byte the add-on's file",
-          read(helper) == read(applink.AFTER_IMPORT_SOURCE))
+          read(helper) == expected_helper(False))
     prefs.mode = "vox"
-    bridge.send(bpy.context)
+    send_cycle(bpy.context)
 
     # the preference, not just its default, is what reaches the job file
     prefs.mode = "uv"
-    bridge.send(bpy.context)
+    send_cycle(bpy.context)
     check("choosing another mode changes the job file",
           read(job).splitlines()[2] == "[uv]", read(job).splitlines())
     prefs.mode = "vox"
-    bridge.send(bpy.context)
+    send_cycle(bpy.context)
     check("no import.txt inside the folder",
           not os.path.isfile(os.path.join(applink.app_folder(EXCHANGE), "import.txt")))
     check("job file only in the primary root", not os.path.isfile(applink.import_txt(OTHER_ROOT)))
@@ -534,7 +554,7 @@ def main():
           not hasattr(prefs, "show_advanced"))
 
     def exported_names():
-        text = read(applink.model_path(EXCHANGE, "obj"))
+        text = read(out_path)
         return sorted({line[2:].strip() for line in text.splitlines()
                        if line.startswith(("o ", "g "))})
 
@@ -545,25 +565,25 @@ def main():
     other.select_set(False)
     bpy.context.view_layer.objects.active = cube
 
-    bridge.send(bpy.context)
+    send_cycle(bpy.context)
     check("Send exports the selection", exported_names() == ["BridgeCube"], exported_names())
     check("and says which scope it used", "(selection)" in bridge.status(bpy.context),
           bridge.status(bpy.context))
 
     prefs.scope = "scene"
-    bridge.send(bpy.context)
+    send_cycle(bpy.context)
     check("choosing visible objects sends every visible object",
           set(exported_names()) == {"BridgeCube", "BridgeOther"}, exported_names())
     check("and the status says so", "visible objects" in bridge.status(bpy.context),
           bridge.status(bpy.context))
 
     other.hide_set(True)
-    bridge.send(bpy.context)
+    send_cycle(bpy.context)
     check("a hidden object stays out of the whole-scene send",
           exported_names() == ["BridgeCube"], exported_names())
     other.hide_set(False)
     prefs.scope = "selected"
-    bridge.send(bpy.context)
+    send_cycle(bpy.context)
     check("switching it back sends the selection again",
           exported_names() == ["BridgeCube"], exported_names())
     bpy.data.objects.remove(other, do_unlink=True)
@@ -685,7 +705,7 @@ def main():
     check("no remesh modifier is left behind from earlier sends",
           "CoatLink Remesh" not in modifier_names(cube), modifier_names(cube))
     prefs.remesh = True
-    bridge.send(bpy.context)
+    send_cycle(bpy.context)
     remeshed_vertices = vertex_count(out_path)
     check("a remeshed export really is remeshed, not the same box",
           remeshed_vertices > 100, remeshed_vertices)
@@ -701,11 +721,11 @@ def main():
     prefs.apply_modifiers = False
     prefs.auto_voxel_size = False
     prefs.manual_voxel_size = 0.1
-    bridge.send(bpy.context)
+    send_cycle(bpy.context)
     remesh_only = vertex_count(out_path)
     user_subsurf = cube.modifiers.new("Disabled for export", "SUBSURF")
     user_subsurf.levels = 2
-    bridge.send(bpy.context)
+    send_cycle(bpy.context)
     check("remesh respects the disabled user-modifier setting",
           vertex_count(out_path) == remesh_only,
           (vertex_count(out_path), remesh_only))
@@ -717,7 +737,7 @@ def main():
     transfer.export_model = failed_export
     try:
         try:
-            bridge.send(bpy.context)
+            send_cycle(bpy.context)
         except RuntimeError as error:
             check("export failure is propagated", "injected export failure" in str(error))
         else:
@@ -733,7 +753,7 @@ def main():
 
     # a modifier the user put there is theirs: it survives, and only ours is removed
     mine = cube.modifiers.new("Mine", "SUBSURF")
-    bridge.send(bpy.context)
+    send_cycle(bpy.context)
     check("a modifier the user made is still there", "Mine" in modifier_names(cube),
           modifier_names(cube))
     check("and ours is gone", "CoatLink Remesh" not in modifier_names(cube),
@@ -759,10 +779,10 @@ def main():
     # and it reaches the export: adaptivity never adds vertices, it removes them
     prefs.auto_voxel_size = False
     prefs.manual_voxel_size = 0.02
-    bridge.send(bpy.context)
+    send_cycle(bpy.context)
     plain_remesh = vertex_count(out_path)
     prefs.remesh_adaptivity = 0.5
-    bridge.send(bpy.context)
+    send_cycle(bpy.context)
     adaptive = vertex_count(out_path)
     check("adaptivity does not add work to the remesh", adaptive <= plain_remesh,
           (adaptive, plain_remesh))
@@ -770,47 +790,29 @@ def main():
 
     # the voxel size is honoured: coarse is coarser than fine
     prefs.manual_voxel_size = 0.5
-    bridge.send(bpy.context)
+    send_cycle(bpy.context)
     coarse = vertex_count(out_path)
     prefs.auto_voxel_size = False
     prefs.manual_voxel_size = 0.02
-    bridge.send(bpy.context)
+    send_cycle(bpy.context)
     fine = vertex_count(out_path)
     check("a coarse voxel size exports fewer vertices than a fine one", coarse < fine,
           (coarse, fine))
     prefs.auto_voxel_size = True
 
     prefs.remesh = False
-    bridge.send(bpy.context)
+    send_cycle(bpy.context)
     check("with remesh off the export is the plain mesh", vertex_count(out_path) == 8,
           vertex_count(out_path))
     # left off on purpose: the axis and scale sections below compare exact vertex
     # coordinates, and a remeshed mesh has slightly different ones
 
-    # ---- simulate 3D-Coat returning a denser model into the primary root ----
-    bpy.ops.mesh.primitive_uv_sphere_add(segments=32, ring_count=16, radius=1.6)
-    returned = bpy.context.active_object
+    # Verified unmodified mesh. A legacy or denser model is covered separately below.
+    import shutil
     back_path = applink.model_path(EXCHANGE, "obj", name="bridge_back")
-    # 3D-Coat returns the model at the size it received it, so send it back at the
-    # size Blender sent: nothing needs correcting then
-    returned_scale = sent_diagonal / max(bridge._diagonal(returned), 1e-9)
-    transfer.export_model(back_path, "obj", [returned], apply_modifiers=False,
-                          overrides={"global_scale": returned_scale})
-    expected = len(returned.data.vertices)
-    bpy.data.objects.remove(returned, do_unlink=True)
     signal = applink.signal_files([EXCHANGE])[0]
-    # The add-on reads 3D-Coat's state file out of "Documents"; point that at a
-    # throwaway home from here on, so these checks never pick up the real
-    # 3D-Coat settings (or write to its log) on this machine.
-    coat_home = tempfile.mkdtemp(prefix="coat_state.")
-    os.makedirs(os.path.join(coat_home, "3DCoat"), exist_ok=True)
-    applink._documents_bases = lambda: [coat_home]
-
-    def write_coat_state(info):
-        write(os.path.join(coat_home, "3DCoat", "CoatLink.json"), json.dumps({"coat": info}))
-
-    back_path_fbx = applink.model_path(EXCHANGE, "fbx", name="bridge_back")
-
+    applink_bases = applink._documents_bases
+    saved_log_path = applink.shared_log_path
     # The add-on reads 3D-Coat's state file out of "Documents"; point that at a
     # throwaway home from here on, so these checks never pick up the real
     # 3D-Coat settings (or its log) on this machine.
@@ -820,25 +822,26 @@ def main():
 
     def write_coat_state(info):
         write(os.path.join(coat_home, "3DCoat", "CoatLink.json"), json.dumps({"coat": info}))
-    write(signal, back_path + "\n")
+    def send_return(obj):
+        bpy.ops.object.select_all(action="DESELECT")
+        obj.select_set(True)
+        bpy.context.view_layer.objects.active = obj
+        sent = send_cycle(bpy.context)
+        back = read(job).splitlines()[1]
+        shutil.copyfile(sent, back)
+        write(signal, back + "\n")
+        return bridge.pull(bpy.context), back
 
-    messages = bridge.pull(bpy.context, force=True)
+    messages, verified_path = send_return(cube)
     check("pull reports the target object", any("BridgeCube" in message for message in messages), messages)
     check("export.txt consumed", not os.path.isfile(signal))
-    check("mesh replaced in place", len(cube.data.vertices) == expected,
-          "%d != %d" % (len(cube.data.vertices), expected))
-    check("object keeps its name", cube.name == "BridgeCube", cube.name)
-    check("object keeps its material",
-          bool(cube.material_slots) and cube.material_slots[0].material is material,
-          cube.material_slots[0].material if cube.material_slots else "no slots")
-    check("link recorded on the object", cube.get("coatlink_file") == back_path, cube.get("coatlink_file"))
+    check("identity, mesh and material kept", cube.name == "BridgeCube" and len(cube.data.vertices) == 8
+          and cube.material_slots[0].material == material)
+    check("link records the verified return", norm(bridge.link_path(cube)) == norm(verified_path))
     check("no stray imported object", mesh_count() == 1, mesh_count())
-    check("returned file kept for the next round trip", os.path.isfile(back_path))
+    check("verified file retained", os.path.isfile(verified_path))
     check("second pull has nothing to do", bridge.pull(bpy.context) == [])
-    check("a return of the same size needs no correction", "scale x" not in " ".join(messages), messages)
-    check("and the model is exactly the size it was sent at",
-          abs(bridge._diagonal(cube) - sent_diagonal) < 0.02,
-          (bridge._diagonal(cube), sent_diagonal))
+    check("the model is exactly the size sent", abs(bridge._diagonal(cube) - sent_diagonal) < 0.02)
 
     # ---- settled(): does the file stop growing? --------------------------------
     # 3D-Coat's AppLink export writes the model and the signal itself, and the signal can
@@ -864,69 +867,13 @@ def main():
           bridge.settled(growing + ".missing") is False)
 
     breaking = os.path.join(os.path.dirname(back_path), "still-arriving.obj")
-    write(breaking, "")                        # nothing to import yet
+    write(breaking, "o Part\nv 0 0 0\n")
     write(signal, breaking + "\n")
-    fake_log = os.path.join(os.path.dirname(back_path), "arriving.log")
-    real_settled = bridge.settled
-    bridge.applink.shared_log_path = lambda: fake_log
-    bridge.settled = lambda path: False        # it never stops growing
-    try:
-        first = bridge.pull(bpy.context, force=True)
-        second = bridge.pull(bpy.context, force=True)
-    finally:
-        bridge.settled = real_settled
-        bridge.applink.shared_log_path = real_log
-    check("a return that is still being written says so",
-          any("still being written" in message for message in first), first)
-    check("and the next tick retries it rather than dropping it",
-          any("still being written" in message for message in second), second)
-    with open(fake_log, "r", encoding="utf-8") as handle:
-        noise = handle.read()
-    check("the traceback goes to the log once per file version, not once per tick",
-          noise.count("import traceback:") == 1, noise.count("import traceback:"))
-    for leftover in (stable, growing, breaking, fake_log, signal):
-        if os.path.isfile(leftover):
-            os.remove(leftover)
-
-    # ---- a return at the same size is left alone ----
-    bridge.send(bpy.context)
-    transfer.export_model(back_path, "obj", [cube], apply_modifiers=False)
-    write(signal, back_path + "\n")
-    messages = bridge.pull(bpy.context, force=True)
-    check("a same-size return is not rescaled", "scale x" not in " ".join(messages), messages)
-
-    # ---- and the whole check can be switched off ----
-    prefs.match_scale = False
-    bridge.send(bpy.context)
-    bpy.ops.mesh.primitive_uv_sphere_add(segments=12, ring_count=6, radius=5.0)
-    bigger = bpy.context.active_object
-    transfer.export_model(back_path, "obj", [bigger], apply_modifiers=False)
-    big_diagonal = bridge._diagonal(bigger)
-    bpy.data.objects.remove(bigger, do_unlink=True)
-    write(signal, back_path + "\n")
-    messages = bridge.pull(bpy.context, force=True)
-    check("with Match scale off the returned size is kept",
-          abs(bridge._diagonal(cube) - big_diagonal) < 0.05 and "scale x" not in " ".join(messages),
-          (round(bridge._diagonal(cube), 3), round(big_diagonal, 3), messages))
-    prefs.match_scale = True
-
-    # ---- "Import without materials" ----
-    for mat in list(bpy.data.materials):      # start clean: earlier sections left orphans
-        if mat.users == 0 and mat is not material:
-            bpy.data.materials.remove(mat)
-    prefs.strip_materials = True
-    bridge.send(bpy.context)
-    transfer.export_model(back_path, "obj", [cube], apply_modifiers=False)
-    write(signal, back_path + "\n")
-    messages = bridge.pull(bpy.context, force=True)
-    check("the returned mesh comes back without materials", len(cube.material_slots) == 0,
-          [slot.material for slot in cube.material_slots])
-    check("only the user's own material is left in the file",
-          [mat.name for mat in bpy.data.materials] == [material.name],
-          [mat.name for mat in bpy.data.materials])
-    check("the pull says materials were dropped", any("no materials" in message for message in messages), messages)
-    prefs.strip_materials = False
-
+    with patch.object(bridge, "settled", return_value=False), patch.object(transfer, "import_model") as imp:
+        messages = bridge.pull(bpy.context)
+        check("growing files stay queued", not imp.called and os.path.isfile(signal)
+              and any("Waiting" in line for line in messages), messages)
+    os.remove(signal)
     # ---- 3D-Coat's scale and axis: detected, then matched ----
     check("these compare coordinates exactly, so remesh stays off here",
           prefs.remesh is False, prefs.remesh)
@@ -955,11 +902,11 @@ def main():
     # the plain model, then the same model as 3D-Coat wants it
     prefs.coat_scale = 1.0
     prefs.axis_mode = "normal"
-    plain_path = bridge.send(bpy.context)
+    plain_path = send_cycle(bpy.context)
     plain = obj_points(plain_path)
     prefs.coat_scale = 0.0
     prefs.axis_mode = "auto"
-    scaled_path = bridge.send(bpy.context)
+    scaled_path = send_cycle(bpy.context)
     scaled = obj_points(scaled_path)
 
     def biggest(points):
@@ -989,7 +936,7 @@ def main():
     # a manual scale still wins, and "normal" axis means untouched
     prefs.coat_scale = 2.5
     prefs.axis_mode = "normal"
-    manual_path = bridge.send(bpy.context)
+    manual_path = send_cycle(bpy.context)
     manual = obj_points(manual_path)
     check("a manual scale overrides 3D-Coat's number",
           abs(biggest(manual) / biggest(plain) - 2.5) < 0.01, (biggest(plain), biggest(manual)))
@@ -1010,40 +957,24 @@ def main():
           bridge.transfer_scale(bpy.context)[0] == 1.0
           and "has not reported" in bridge.transfer_scale(bpy.context)[1],
           bridge.transfer_scale(bpy.context))
-
-    # a model that comes home in 3D-Coat's units is converted back, and a size
-    # that differs because the model itself changed is left alone
+    # Units and axis are frozen for this send, including a manual scale override.
     write_coat_state({"scene_scale": 1.0, "scene_units": "CENTIMETERS", "swap_yz": False})
-    cube_scale = bridge.transfer_scale(bpy.context)[0]
-    transfer.export_model(back_path, "obj", [cube], apply_modifiers=False,
-                          overrides={"global_scale": cube_scale})
-    before_diagonal = bridge._diagonal(cube)
-    write(signal, back_path + "\n")
-    messages = bridge.pull(bpy.context, force=True)
-    check("a model written in 3D-Coat's units comes home the right size",
-          abs(bridge._diagonal(cube) - before_diagonal) < 0.02
-          and "scale x" not in " ".join(messages),
-          (bridge._diagonal(cube), before_diagonal, messages))
-
-    transfer.export_model(back_path, "obj", [cube], apply_modifiers=False,
-                          overrides={"global_scale": cube_scale * 1.5})
-    write(signal, back_path + "\n")
-    messages = bridge.pull(bpy.context, force=True)
-    check("a size difference that is not a unit factor is left alone",
-          any("left alone" in message for message in messages), messages)
-
+    send_cycle(bpy.context)
+    back = read(job).splitlines()[1]
+    shutil.copyfile(out_path, back)
+    write_coat_state({"scene_scale": 1.0, "scene_units": "M", "swap_yz": True})
+    write(signal, back + "\n")
+    before = [v.co.copy() for v in cube.data.vertices]
+    result = bridge.pull(bpy.context)
+    check("a new unit report does not rotate or rescale an outstanding return",
+          mesh_count() == 1 and all((v.co - pos).length < 1e-5 for v, pos in zip(cube.data.vertices, before)), result)
+    check("the real exchange log records the batch",
+          "bridge_send_" in read(applink.shared_log_path()) and "pull:" in read(applink.shared_log_path()))
     applink._documents_bases = applink_bases
 
-    # ---- and the whole round trip is written to the shared log ----
-    log_path = applink.shared_log_path()
-    check("the shared log exists", os.path.isfile(log_path), log_path)
-    if os.path.isfile(log_path):
-        log_text = read(log_path)
-        check("the log records the send size", "sent BridgeCube" in log_text, log_text[-200:])
-        check("the log records what happened to the size",
-              "scale matched" in log_text or "scale:" in log_text, log_text[-200:])
-
-    # ---- the second root is watched too (3D-Coat exports into its own root) ----
+    shutil.copyfile(out_path, back_path)
+    back_path_fbx = applink.model_path(EXCHANGE, "fbx", name="bridge_back")
+    # The other root is also watched. Unverified legacy returns are copies.
     own_app_signal = os.path.join(OTHER_ROOT, "CoatLink", "export.txt")
     write(own_app_signal, back_path + "\n")
     messages = bridge.pull(bpy.context, force=True)
@@ -1119,17 +1050,17 @@ def main():
     pool_signal = os.path.join(OTHER_ROOT, "export.txt")
     write(pool_signal, pool_model + "\n")
     messages = bridge.pull(bpy.context, force=True)
-    check("a return in 3D-Coat's own AppLink pool is taken",
-          any("own AppLink folder" in message for message in messages), messages)
+    check("a return in another application's pool is ignored",
+          any("outside our own folder" in m for m in messages), messages)
     check("its signal is left for the official AppLink", os.path.isfile(pool_signal), messages)
     os.remove(pool_signal)
 
-    # ---- a signal owned by the official AppLink stays untouched ----
+    before_foreign = mesh_count()
     official = os.path.join(OTHER_ROOT, "Blender", "export.txt")
     write(official, os.path.join(OTHER_ROOT, "Blender", "001.fbx") + "\n")
     messages = bridge.pull(bpy.context, force=True)
     check("official AppLink signal left alone", os.path.isfile(official), messages)
-    check("official signal did not import anything", mesh_count() == 1, mesh_count())
+    check("official signal did not import anything", mesh_count() == before_foreign, mesh_count())
     os.remove(official)
 
     foreign = os.path.join(EXCHANGE, "official_applink_model.obj")
@@ -1137,7 +1068,7 @@ def main():
     write(signal, foreign + "\n")
     messages = bridge.pull(bpy.context, force=True)
     check("foreign path in the primary root kept", os.path.isfile(signal), messages)
-    check("foreign model not imported", mesh_count() == 1, mesh_count())
+    check("foreign model not imported", mesh_count() == before_foreign, mesh_count())
     os.remove(signal)
 
     # ---- one trip, one model: 3D-Coat leaves a signal in BOTH roots ----
@@ -1161,7 +1092,7 @@ def main():
     messages = bridge.pull(bpy.context, force=True)
     check("a signal in both roots imports the model exactly once", len(imported_paths) == 1,
           imported_paths)
-    check("so no extra object is left behind", mesh_count() <= before, (before, mesh_count()))
+    check("a legacy return creates one copy across both roots", mesh_count() == before + 1, (before, mesh_count()))
     check("both signals are consumed", not any(os.path.isfile(target) for target in both),
           [os.path.isfile(target) for target in both])
     check("and it is reported once", len([m for m in messages if "Pulled" in m]) <= 1, messages)
@@ -1171,36 +1102,26 @@ def main():
             bpy.data.objects.remove(obj, do_unlink=True)
     os.remove(lone_path)
 
-    # ---- the TARGET going stale mid-import (that is the real one: removing the
-    #      temp object pushes an undo step, and Blender then invalidates every
-    #      Python reference - with "import without materials" on, the target was
-    #      used again straight after and the whole pull failed) ----
-    prefs.strip_materials = True
-    real_replace = bridge._replace_mesh
-
-    def stale_target_replace(target, source):
-        name = target.name
-        real_replace(target, source)
-        data = target.data
-        bpy.data.objects.remove(target, do_unlink=True)      # undo push: refs die
-        replacement = bpy.data.objects.new(name, data)
-        bpy.context.scene.collection.objects.link(replacement)
-
-    bridge._replace_mesh = stale_target_replace
-    transfer.export_model(back_path, "obj", [cube], apply_modifiers=False)
-    write(signal, back_path + "\n")
-    messages = bridge.pull(bpy.context, force=True)
-    check("a target that goes stale mid-import is survived",
-          any("Pulled" in message for message in messages), messages)
-    pulled = [message for message in messages if "Pulled" in message]
-    pulled_name = pulled[0].split()[1] if pulled else ""
-    cube = bpy.data.objects.get(pulled_name)     # our own reference died with it
-    check("the geometry arrived on the re-created object",
-          cube is not None and len(cube.data.vertices) > 0,
-          cube.name if cube else "gone")
-    bridge._replace_mesh = real_replace
-    prefs.strip_materials = False
-
+    # A source can disappear while an importer is running. Keep a copy.
+    doomed = bpy.data.objects.new("Vanishing", cube.data.copy())
+    bpy.context.scene.collection.objects.link(doomed)
+    bpy.ops.object.select_all(action="DESELECT")
+    doomed.select_set(True)
+    bpy.context.view_layer.objects.active = doomed
+    send_cycle(bpy.context)
+    back = read(job).splitlines()[1]
+    shutil.copyfile(out_path, back)
+    write(signal, back + "\n")
+    def remove_source(*args, **kwargs):
+        bpy.data.objects.remove(doomed, do_unlink=True)
+        return real_import(*args, **kwargs)
+    with patch.object(transfer, "import_model", remove_source):
+        messages = bridge.pull(bpy.context)
+    check("a source disappearing during import is not matched by name",
+          any("missing" in item for item in messages), messages)
+    bpy.ops.object.select_all(action="DESELECT")
+    cube.select_set(True)
+    bpy.context.view_layer.objects.active = cube
     # ---- a reference that goes stale during the import must not break the pull ----
     # (Blender invalidates Python references when an operator pushes an undo step,
     #  which is exactly what "StructRNA of type Object has been removed" means)
@@ -1246,7 +1167,7 @@ def main():
     transfer.import_model = real_import
 
     # ---- whatever 3D-Coat returns is read by its extension ----
-    bridge.send(bpy.context)
+    send_cycle(bpy.context)
     transfer.export_model(back_path_fbx, "fbx", [cube], apply_modifiers=False)
     write(signal, back_path_fbx + "\n")
     messages = bridge.pull(bpy.context, force=True)
@@ -1264,7 +1185,9 @@ def main():
     write(signal, back_path + "\n")
     delay = watcher.poll(force=True)
     check("watcher returns the polling interval", abs(delay - watcher.INTERVAL) < 1e-6, delay)
-    check("watcher pulls automatically", len(cube.data.vertices) == small_verts, len(cube.data.vertices))
+    check("watcher imports an unverified return as a copy",
+          len(cube.data.vertices) == 8 and any(obj.type == "MESH" and len(obj.data.vertices) == small_verts
+                                                for obj in bpy.data.objects), bridge.status())
 
     prefs.auto_pull = False
     write(signal, back_path + "\n")
@@ -1279,7 +1202,7 @@ def main():
 
     prefs.exchange_folder = os.path.join(EXCHANGE, "does_not_exist")
     try:
-        bridge.send(bpy.context)
+        send_cycle(bpy.context)
         check("send fails loudly on a missing folder", False, "no exception")
     except RuntimeError as exc:
         check("send fails loudly on a missing folder", True, exc)
@@ -1335,7 +1258,7 @@ def main():
     aim_at(probe)
 
     prefs.send_origin = False
-    bridge.send(bpy.context)
+    send_cycle(bpy.context)
     away = file_centre(out_path)
     check("without the option the model is sent from where it sits",
           away is not None and placed_at(away, home), away)
@@ -1344,7 +1267,7 @@ def main():
 
     prefs.send_origin = True
     aim_at(probe)
-    bridge.send(bpy.context)
+    send_cycle(bpy.context)
     centred = file_centre(out_path)
     check("with the option on the model is sent to the origin",
           centred is not None and placed_at(centred, (0.0, 0.0, 0.0)), centred)
@@ -1359,25 +1282,27 @@ def main():
           len(cube.data.vertices) == len(probe.data.vertices), len(cube.data.vertices))
 
     # the return: 3D-Coat hands the model back from where it now sits, on its origin
+    back_path = read(job).splitlines()[1]
     shutil.copy(out_path, back_path)
     write(signal, back_path + "\n")
     messages = bridge.pull(bpy.context, force=True)
     check("a returned model is put back where it was sent from",
           placed_at(probe.matrix_world.translation, home), tuple(probe.matrix_world.translation))
-    check("and the pull says so", any("back at" in message for message in messages), messages)
+    check("and the result records it", any("origin kept" in m for m in bridge.STATE["result"]), messages)
 
     # a later send without the option drops the record, so the next return is not moved
     prefs.send_origin = False
     aim_at(probe)
-    bridge.send(bpy.context)
+    send_cycle(bpy.context)
     check("turning the option off drops the record",
           probe.get(bridge.OFFSET_KEY) is None, dict(probe.items()))
+    back_path = read(job).splitlines()[1]
     shutil.copy(out_path, back_path)
     write(signal, back_path + "\n")
     bridge.pull(bpy.context, force=True)
-    check("and then the file decides where the model lands",
-          max(abs(part) for part in probe.matrix_world.translation) < 1e-3,
-          tuple(probe.matrix_world.translation))
+    check("the original pivot is also retained without a shift",
+          placed_at(probe.matrix_world.translation, home), tuple(probe.matrix_world.translation))
+    back_path = applink.model_path(EXCHANGE, "obj", name="bridge_back")
 
     # unlinking stops the tracking, record included
     probe[bridge.OFFSET_KEY] = [1.0, 2.0, 3.0]
@@ -1396,7 +1321,7 @@ def main():
     aim_at(fresh)
     transfer.export_model = failed_export
     try:
-        bridge.send(bpy.context)
+        send_cycle(bpy.context)
         check("a failed export still raises", False, "no exception")
     except RuntimeError:
         pass
@@ -1413,11 +1338,11 @@ def main():
     prefs.coat_scale = 100.0
     prefs.send_origin = False
     aim_at(fresh)
-    bridge.send(bpy.context)
+    send_cycle(bpy.context)
     converted = file_centre(out_path)
     prefs.send_origin = True
     aim_at(fresh)
-    bridge.send(bpy.context)
+    send_cycle(bpy.context)
     converted_shifted = file_centre(out_path)
     check("the model still lands on the origin when the export is scaled and converted",
           converted_shifted is not None and placed_at(converted_shifted, (0.0, 0.0, 0.0)),
@@ -1446,7 +1371,7 @@ def main():
     spare = bpy.data.objects.new("ReplaceMe", spare_mesh)
     bpy.context.scene.collection.objects.link(spare)
     aim_at(spare)
-    spare_path = bridge.send(bpy.context)
+    spare_path = send_cycle(bpy.context)
     check("the send wrote the model it queued", os.path.isfile(spare_path), spare_path)
     check("the object a send went out with keeps its export alias",
           bridge.source_alias(spare) == "ReplaceMe", bridge.source_alias(spare))
@@ -1473,7 +1398,7 @@ def main():
     check("the pull says why nothing took its place",
           any("replace is off" in message for message in messages), messages)
     check("and the log says the same",
-          "replace in place is off" in read(applink.shared_log_path()),
+          "replace is off" in read(applink.shared_log_path()),
           read(applink.shared_log_path()).splitlines()[-2:])
 
     for name in arrived:                 # drop what the opt-out left behind
@@ -1486,15 +1411,13 @@ def main():
     prefs.replace_in_place = True
     write(signal, back_path + "\n")
     messages = bridge.pull(bpy.context, force=True)
-    check("with it on the same return replaces the object it came from",
-          len(spare.data.vertices) == dense_vertices,
-          (len(spare.data.vertices), dense_vertices))
-    check("so the scene holds one ReplaceMe, not two",
-          [obj.name for obj in bpy.data.objects if obj.name.startswith("ReplaceMe")] == ["ReplaceMe"],
-          [obj.name for obj in bpy.data.objects])
-    check("and no pull says replace is off any more",
-          not any("replace is off" in message for message in messages), messages)
-
+    check("a legacy dense return requires review even with replacement on",
+          len(spare.data.vertices) == 3 and any("unverified source" in m for m in messages), messages)
+    copies = [o for o in bpy.data.objects if o.name not in before_names]
+    check("the dense return is retained for review",
+          len(copies) == 1 and len(copies[0].data.vertices) == dense_vertices)
+    for obj in copies:
+        bpy.data.objects.remove(obj, do_unlink=True)
     bpy.data.objects.remove(spare, do_unlink=True)
     prefs.replace_in_place = was_replace
     prefs.remesh = was_remesh
@@ -1624,9 +1547,8 @@ def main():
     bridge.pull(bpy.context, force=True)
     check("a material someone made themselves is never written over",
           slot_of(returned[0][0]) == "MyOwn", slot_of(returned[0][0]))
-    check("and the log says which material it left alone",
-          "kept the material" in read(applink.shared_log_path()),
-          read(applink.shared_log_path()).splitlines()[-2:])
+    check("an unverified later return remains a separate copy",
+          bridge.STATE["review"] and clay_node.name not in bridge.STATE["review"])
     check("the same shader pulled twice reuses one material, no .001 copies",
           bpy.data.materials.get("%s.001" % returned[1][1]) is None,
           [material.name for material in bpy.data.materials])
@@ -1643,9 +1565,9 @@ def main():
     write(applink.shader_map_path(out_path), json.dumps({"nodes": {}}))
     bpy.ops.mesh.primitive_cube_add()
     aim_at(bpy.context.active_object)
-    bridge.send(bpy.context)
-    check("a send drops the shader map of the trip before it",
-          not os.path.isfile(applink.shader_map_path(out_path)),
+    send_cycle(bpy.context)
+    check("an independent send preserves legacy return metadata",
+          os.path.isfile(applink.shader_map_path(out_path)),
           applink.shader_map_path(out_path))
 
     for _node, _shader, _colour, _metalness in returned:
@@ -1687,6 +1609,7 @@ def main():
     room_a = bpy.data.objects.new("SelectA", bpy.data.meshes.new("SelectAMesh"))
     room_b = bpy.data.objects.new("SelectB", bpy.data.meshes.new("SelectBMesh"))
     for item in (room_a, room_b):
+        item.data.from_pydata([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [], [(0, 1, 2)])
         bpy.context.scene.collection.objects.link(item)
     was_scope = prefs.scope
     prefs.scope = "scene"
@@ -1694,7 +1617,7 @@ def main():
     room_b.select_set(True)
     bpy.context.view_layer.objects.active = room_b
     before_selection = {item.name for item in bpy.context.view_layer.objects if item.select_get()}
-    bridge.send(bpy.context)
+    send_cycle(bpy.context)
     after_selection = {item.name for item in bpy.context.view_layer.objects if item.select_get()}
     check("Export puts the user's selection back",
           after_selection == before_selection, (before_selection, after_selection))
@@ -1707,7 +1630,7 @@ def main():
     was_dirs = applink.coat_data_dirs
     applink.coat_data_dirs = lambda: []
     try:
-        bridge.send(bpy.context)
+        send_cycle(bpy.context)
         said = bridge.STATE.get("message", "")
     finally:
         applink.coat_data_dirs = was_dirs
@@ -1791,156 +1714,30 @@ def main():
     check("a second pull finds the same material instead of making another",
           again is ours, (ours.name, again.name))
 
-    # ---- "paint object": the paint room's textures come back wired to a material ----
-    # A paint export is the one route that carries textures: 3D-Coat writes them beside
-    # the model, and - exactly like the shader map - the names come from the record it
-    # leaves there, because the .mtl it writes names nothing useful (it puts roughness on
-    # the specular line).  Nothing in the export says which file is which, so the split is
-    # made from the file names and the log has to say what it chose; every slot that has a
-    # file is wired, each read in the colour space its slot needs.
-    was_paint_shaders = prefs.shader_materials
-    prefs.shader_materials = False        # a paint pull brings its material regardless
-    bpy.ops.mesh.primitive_uv_sphere_add(segments=8, ring_count=6, radius=0.5)
-    painted = bpy.context.active_object
-    painted.name = "PaintNode"
-    painted.data.materials.append(bpy.data.materials.new("Material"))
-    transfer.export_model(back_path, "obj", [painted], apply_modifiers=False)
-    for obj in list(bpy.context.scene.objects):
-        bpy.data.objects.remove(obj, do_unlink=True)
-    leftover = bpy.data.materials.get("Material")
-    if leftover is not None and leftover.users == 0:
-        bpy.data.materials.remove(leftover)
-    folder = os.path.dirname(os.path.abspath(back_path))
-    maps = {}
-    for slot in ("diffuse", "roughness", "metalness", "normalmap", "emissive"):
-        where = os.path.join(folder, "PaintNode_%s.png" % slot)
-        with open(where, "wb") as handle:
-            handle.write(base64.b64decode(TINY_PNG))
-        maps[slot] = where
-    write(applink.paint_map_path(back_path), json.dumps({
-        "generated": "2026-09-25 12:00:00",
-        "model": os.path.basename(back_path),
-        "objects": ["PaintNode"],
-        "materials": ["PaintSet"],
-        "uv_sets": ["UVSet0"]}, sort_keys=True))
+    # A legacy paint.json must not clear an artist's node tree or bypass Without materials.
+    user_node = theirs.node_tree.nodes.new("ShaderNodeTexNoise")
+    user_node.name = "UserNoise"
+    original_nodes = set(theirs.node_tree.nodes.keys())
+    prefs.strip_materials = True
+    write(os.path.join(os.path.dirname(back_path), "paint.json"),
+          json.dumps({"materials": [{"name": theirs.name}]}))
+    write(applink.shader_map_path(back_path), json.dumps({"nodes": {"Part": {"shader": "Gold"}}}))
+    write(back_path, "o Part\nv 0 0 0\nv 0 1 0\nv 1 0 0\nf 1 2 3\n")
     write(signal, back_path + "\n")
-    bridge.pull(bpy.context, force=True)
-
-    def linked(socket):
-        """The node feeding this input, or None."""
-        return socket.links[0].from_node if socket.links else None
-
-
-    def feeding(socket):
-        """The image node behind an input: single image, or one through a Normal Map."""
-        node = linked(socket)
-        if node is not None and node.type == "NORMAL_MAP":
-            node = linked(node.inputs["Color"])
-        return node if node is not None and node.type == "TEX_IMAGE" else None
-
-    material = bpy.data.materials.get("PaintSet")
-    arrived = bpy.data.objects.get("PaintNode")
-    check("a paint pull builds the material the record names",
-          material is not None and arrived is not None and arrived.material_slots
-          and arrived.material_slots[0].material is material,
-          (material, arrived, [m.name for m in bpy.data.materials]))
-    check("and marks it as the bridge's to replace, like a shader material",
-          material is not None and material.get(bridge.PAINT_KEY) == "PaintSet"
-          and material.get(bridge.SHADER_KEY) == "PaintSet",
-          material.get(bridge.PAINT_KEY) if material else None)
-    surface = next((n for n in material.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None) \
-        if material else None
-    for slot, socket, space in (("diffuse", "Base Color", "sRGB"),
-                                ("roughness", "Roughness", "Non-Color"),
-                                ("metalness", "Metallic", "Non-Color")):
-        node = feeding(surface.inputs[socket]) if surface else None
-        check("the %s texture is wired into %s" % (slot, socket),
-              node is not None
-              and os.path.basename(node.image.filepath) == os.path.basename(maps[slot]),
-              (getattr(getattr(node, "image", None), "filepath", None), maps[slot]))
-        check("and read in the colour space %s needs" % socket,
-              node is not None and node.image.colorspace_settings.name == space,
-              node.image.colorspace_settings.name if node else None)
-    normal_node = linked(surface.inputs["Normal"]) if surface else None
-    normal_image = feeding(surface.inputs["Normal"]) if surface else None
-    check("the normal map goes through a Normal Map node, read as data",
-          normal_node is not None and normal_node.type == "NORMAL_MAP"
-          and normal_image is not None
-          and os.path.basename(normal_image.image.filepath) == os.path.basename(maps["normalmap"])
-          and normal_image.image.colorspace_settings.name == "Non-Color",
-          (normal_node.type if normal_node else None,))
-    emissive_node = feeding(surface.inputs["Emission Color"]) if surface else None
-    check("the emissive map is wired into Emission Color, read as a picture",
-          emissive_node is not None
-          and os.path.basename(emissive_node.image.filepath) == os.path.basename(maps["emissive"])
-          and emissive_node.image.colorspace_settings.name == "sRGB",
-          (getattr(getattr(emissive_node, "image", None), "filepath", None), maps["emissive"]))
-    # One painting room material worn by several objects: everyone shares it.  Taking a
-    # name per object instead invents a copy - and a copy named after the object reads
-    # as a second material in the file when the paint room only has one.
-    twin = bpy.data.objects.new("PaintTwin", bpy.data.meshes.new("PaintTwinMesh"))
-    bpy.context.scene.collection.objects.link(twin)
-    bridge._apply_paint_materials(back_path,
-                                  [(twin, "Surface"), (arrived, "Surface")], ())
-    twin_slot = twin.material_slots[0].material if twin.material_slots else None
-    check("objects sharing one paint material share one material, no per-object copy",
-          twin_slot is not None and twin_slot is material
-          and bpy.data.materials.get("PaintTwin") is None,
-          (twin_slot.name if twin_slot else None,
-           [m.name for m in bpy.data.materials if m.name.startswith("Paint")]))
-    bpy.data.objects.remove(twin, do_unlink=True)
-
-    # A material the importer already built under the same name must be rebuilt, not
-    # left alone: the .mtl 3D-Coat writes names no texture slots, so what the importer
-    # makes is wired wrong (roughness through specular, the alpha of a data map into
-    # Alpha) and only the record beside the model knows better.
-    spoiled = bpy.data.materials.new("SpoiltSet")
-    spoiled.use_nodes = True
-    spoiled_nodes = spoiled.node_tree.nodes
-    spoiled_surface = next(n for n in spoiled_nodes if n.type == "BSDF_PRINCIPLED")
-    spoiled_image = spoiled_nodes.new("ShaderNodeTexImage")
-    spoiled_image.image = bpy.data.images.load(maps["roughness"], check_existing=True)
-    spoiled.node_tree.links.new(spoiled_image.outputs["Alpha"], spoiled_surface.inputs["Alpha"])
-    write(applink.paint_map_path(back_path), json.dumps({
-        "objects": ["PaintNode"], "materials": ["SpoiltSet"], "uv_sets": ["UVSet0"]},
-        sort_keys=True))
-    write(signal, back_path + "\n")
-    bridge.pull(bpy.context, force=True)
-    rebuilt = bpy.data.materials.get("SpoiltSet")
-    rebuilt_surface = next((n for n in rebuilt.node_tree.nodes if n.type == "BSDF_PRINCIPLED"),
-                           None) if rebuilt else None
-    check("a material the importer built with the same name is rebuilt, not left alone",
-          rebuilt is not None and rebuilt.get(bridge.PAINT_KEY) == "SpoiltSet"
-          and feeding(rebuilt_surface.inputs["Metallic"]) is not None
-          and not rebuilt_surface.inputs["Alpha"].links,
-          (rebuilt.get(bridge.PAINT_KEY) if rebuilt else None,
-           len(rebuilt.node_tree.nodes) if rebuilt else None))
-    write(applink.paint_map_path(back_path), json.dumps({
-        "objects": ["PaintNode"], "materials": ["PaintSet"], "uv_sets": ["UVSet0"]},
-        sort_keys=True))
-
-    shots = len([n for n in material.node_tree.nodes if n.type == "TEX_IMAGE"]) if material else 0
-    write(signal, back_path + "\n")
-    bridge.pull(bpy.context, force=True)
-    again = bpy.data.materials.get("PaintSet")
-    check("pulling again reuses the material instead of making a copy",
-          again is material and bpy.data.materials.get("PaintSet.001") is None
-          and len([n for n in again.node_tree.nodes if n.type == "TEX_IMAGE"]) == shots,
-          [m.name for m in bpy.data.materials])
-    # A signal from an earlier round still names the model we *sent*, and that model is
-    # still sitting there under its one fixed name.  Pressing Import must not bring our
-    # own export back: a return is written after the send, so time tells them apart.
-    before_objects = {obj.name for obj in bpy.data.objects}
-    bridge.STATE["last_send"] = os.path.getmtime(back_path) + 60.0
-    write(signal, back_path + "\n")
-    stale_messages = bridge.pull(bpy.context, force=True)
-    check("a stale model we sent ourselves is not imported back",
-          {obj.name for obj in bpy.data.objects} == before_objects
-          and any("unchanged since we sent it" in message for message in stale_messages),
-          (len(before_objects), len(bpy.data.objects), stale_messages))
-    bridge.STATE["last_send"] = 0.0
-
-    prefs.shader_materials = was_paint_shaders
+    existing = set(bpy.data.objects.keys())
+    messages = bridge.pull(bpy.context)
+    additions = [o for o in bpy.data.objects if o.name not in existing]
+    check("a legacy paint manifest cannot modify existing materials",
+          set(theirs.node_tree.nodes.keys()) == original_nodes, messages)
+    check("Without materials disables both paint and shader paths",
+          len(additions) == 1 and not additions[0].material_slots, messages)
+    check("retry never duplicates a committed return", not bridge.pull(bpy.context))
+    prefs.strip_materials = False
+    before = mesh_count()
+    write(signal, out_path + "\n")
+    messages = bridge.pull(bpy.context, force=True)
+    check("stale outbound models are never read back", mesh_count() == before
+          and any("Ignored outbound" in m for m in messages), messages)
 
 def _unlink_clears(cube):
     from coatlink import bridge  # main()'s import is local to main()

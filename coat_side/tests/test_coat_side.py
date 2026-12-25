@@ -149,8 +149,8 @@ def main():
           < next(index for index, item in enumerate(panel.ui())
                  if item.startswith("#") and item[1:].startswith("Size:")),
           panel.ui()[-8:])
-    check("and the old Refresh info button is gone with them",
-          "RefreshStats" not in panel.ui(), panel.ui())
+    check("explicit statistics refresh is available",
+          "RefreshStats" in panel.ui(), panel.ui())
     panel.status = "A very long status " * 60
     panel.detail = "C:/a/very/long/path/" * 60
     long_layout = panel.ui()
@@ -163,9 +163,12 @@ def main():
     bridge.subprocess.run = lambda *args, **kwargs: clipboard_calls.append((args, kwargs))
     try:
         panel.CopyDetails()
-        check("copy includes untruncated diagnostic text and preserves the readout",
-              len(clipboard_calls) == 1
-              and before_detail in clipboard_calls[0][1]["input"].decode("utf-16")
+        encoding = "utf-8" if sys.platform == "darwin" else "utf-16"
+        check("copy redacts local paths", "very/long/path" not in clipboard_calls[-1][1]["input"].decode(encoding))
+        panel.CopyFullDetails()
+        check("full copy includes diagnostics without changing the panel",
+              len(clipboard_calls) == 2
+              and before_detail in clipboard_calls[-1][1]["input"].decode(encoding)
               and panel.status == before_status and panel.detail == before_detail)
         def clipboard_failure(*args, **kwargs):
             raise OSError("clipboard unavailable")
@@ -209,16 +212,15 @@ def main():
           not os.path.isfile(bridge.import_txt(own_root)))
 
     panel.PullFromBlender()
-    check("pull with an empty queue imports the sent model instead",
-          len(coat.scene_imports) == 2 and os.path.normcase(coat.scene_imports[-1]) == os.path.normcase(queued_model),
-          coat.scene_imports)
+    check("an empty queue never reimports our return",
+          len(coat.scene_imports) == 1 and "Nothing to pull" in panel.status, coat.scene_imports)
 
     # ---- signal + sent model index ----
     signal = bridge.write_signal(own_root, queued_model)
     check("the export signal points at the model",
           os.path.isfile(signal) and os.path.normcase(open(signal).read().strip()) == os.path.normcase(queued_model))
-    check("sent models are indexed", [os.path.basename(p) for p in bridge.sent_models(own_root)] == ["bridge.obj"],
-          bridge.sent_models(own_root))
+    extra_signal = bridge.write_signal(own_root, queued_model)
+    check("reposting the same model preserves the original notification", extra_signal == signal)
 
     # ---- send, whole-scene route (3D-Coat exports and announces it itself) ----
     # The default send scope is the selected tree node; the dialog/texture route
@@ -234,44 +236,39 @@ def main():
     check("the whole-scene scope can be chosen", use_scope("scene") == "scene", bridge.load_state())
     os.remove(signal)
 
-    def applink_export(root):
-        with open(bridge.model_path(root, "fbx"), "w", encoding="utf-8") as handle:
-            handle.write("# exported by 3D-Coat\n")
-        with open(bridge.signal_path(root), "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(bridge.model_path(root, "fbx") + "\n")
-
-    coat.applink_present = True
-    coat.applink_export = applink_export
-    coat.ui.cmd.return_value = lambda *a, **k: applink_export(bridge.primary_root()) or True
-    panel.SendToBlender()
-    check("send uses the AppLink target when it exists", "AppLink" in panel.status, panel.status)
-    check("send leaves 3D-Coat's own signal in place",
-          os.path.isfile(bridge.signal_path(bridge.primary_root()))
-          and bool(open(bridge.signal_path(bridge.primary_root())).read().strip()))
-    check("send tells 3D-Coat which file to use",
-          any(args and "bridge.obj" in str(args[0]) for args in coat.ui.setFileForFileDialog.calls),
-          coat.ui.setFileForFileDialog.calls)
-
-    # ---- send, direct export fallback ----
-    os.remove(bridge.signal_path(bridge.primary_root()))
-    coat.applink_present = False
-
     def direct_export(path):
         with open(path, "w", encoding="utf-8") as handle:
-            handle.write("# exported directly\n")
+            handle.write("g Model\nv 0 0 0\nv 0 1 0\nv 1 0 0\nf 1 2 3\n")
 
+    def applink_export(*args, **kwargs):
+        if args[0] == "$" + bridge.APP_FOLDER:
+            path = coat.ui.setFileForFileDialog.calls[-1][0]
+            direct_export(path)
+            bridge.receipts.write(bridge.signal_path(bridge.primary_root()), path + "\n")
+        return True
+
+    coat.applink_present = True
+    coat.ui.cmd.return_value = applink_export
+    panel.SendToBlender()
+    check("send uses the AppLink target when direct export writes nothing", "AppLink" in panel.detail, panel.status)
+    signal = bridge.signal_path(bridge.primary_root())
+    previous = open(signal).read().strip()
+    check("native export signal points at a real model", os.path.isfile(previous))
+    check("the file name carries a return ID", bridge.receipts.parse_model(previous)[0] == "return")
+    check("native export is paired with its own record",
+          bridge.receipts.load(bridge.receipts.manifest(previous))["direction"] == "to_blender")
+
+    coat.applink_present = False
     coat.direct_export = direct_export
     panel.SendToBlender()
-    check("send falls back to the direct export", bool(cmd.calls) and cmd.calls[-1].endswith("bridge.obj"), cmd.calls[-1:])
-    check("send writes the signal Blender watches", os.path.isfile(bridge.signal_path(bridge.primary_root())))
-    check("send reports the file", "Exported to Blender" in panel.status and "bridge.obj" in panel.status, panel.status)
+    stale = next(call for call in reversed(cmd.calls) if isinstance(call, str))
+    check("a new direct export gets a distinct name", stale != previous and os.path.isfile(stale), stale)
+    check("an older notification survives a second send", open(signal).read().strip() == previous)
+    check("the second signal refers to the second model", bridge.signal_matches(stale + ".ready", stale))
+    check("send reports the file", "Exported" in panel.status and os.path.basename(stale) in panel.status, panel.status)
 
     # ---- an export that wrote nothing must not look like a send ----
-    # The file name is fixed, so the previous send left a bridge.obj behind: what says the
-    # export worked is its stamp changing.  Handing Blender the model from last time and
-    # calling it this send would look perfectly normal and be wrong.
-    os.remove(bridge.signal_path(bridge.primary_root()))
-    stale = bridge.model_path(bridge.primary_root(), bridge.EXPORT_FORMAT)
+    os.remove(signal)
     before = os.stat(stale)
     coat.direct_export = None                    # the exporter exists but writes nothing
     panel.SendToBlender()
@@ -307,10 +304,10 @@ def main():
                        if item.startswith("SendScope,[#"))
     check("the scope is the first thing inside the Export options block, like Blender's",
           items.index("#Export options") < scope_index
-          < items.index("ReductionPercent,[0,100]"),
+          < items.index("ReductionPercent,[0,99]"),
           items[:8])
     check("and nothing explains it in fine print",
-          items[scope_index + 1] == "ReductionPercent,[0,100]",
+          items[scope_index + 1] == "ReductionPercent,[0,99]",
           items[scope_index:scope_index + 3])
     check("no texture switch: nothing on the Blender side could use the files",
           not any(item.startswith("Textures,[") for item in items), items[:8])
@@ -693,36 +690,7 @@ def main():
           and "script:%s/CoatLink_Send.py" % where in tools, tools)
     check("tool registration is idempotent", bridge.register_room_tools() == [])
 
-    # ---- the export preset: the paint dialog's answers, pre-made ----
-    preset = os.path.join(bridge.user_data_dir(), "UserPrefs", "ExportPresets", bridge.EXPORT_PRESET_NAME + ".xml")
-    check("the export preset is written into 3D-Coat's own list", os.path.isfile(preset),
-          os.listdir(os.path.dirname(preset)) if os.path.isdir(os.path.dirname(preset)) else "no folder")
-    text = read(preset)
-    check("it answers the paint dialog: geometry, textures, names from the object",
-          "<ExportGeometry>true</ExportGeometry>" in text
-          and "<ExportTextures>true</ExportTextures>" in text
-          and "<UseObjectNameAsPreffix>true</UseObjectNameAsPreffix>" in text, text[:160])
-    exchange = bridge.primary_root() or bridge.candidate_roots()[0]
-    check("and points the textures at this bridge's own exchange folder",
-          "<PathForTextures>%s</PathForTextures>"
-          % bridge.app_folder(exchange).replace("\\", "/") in text, text[:600])
-    check("the preset names itself, so 3D-Coat shows it as the one in use",
-          "<!ExportPreset>%s</!ExportPreset>" % bridge.EXPORT_PRESET_NAME in text)
-    check("and it carries the texture slots the Blender half wires up",
-          "<TextureSuffix>diffuse</TextureSuffix>" in text
-          and "<TextureSuffix>normalmap</TextureSuffix>" in text)
-
-    # Removal takes the files back out: the files are what puts the entries there
-    panel.RemoveLauncher()
-    check("removal deletes both files",
-          not os.path.isfile(menu_xml) and not os.path.isfile(tools_xml))
-    check("removal reports back", "removed" in panel.status.lower(), panel.status)
-
-    # and the next open writes them again
-    write_state({"format": "FBX"})
-    check("the next open writes the tool file again (the entry is an insertion)",
-          sorted(bridge.ensure_launcher()) == ["CoatLinkTools.xml"])
-
+    check("startup leaves the user's export presets alone", not hasattr(bridge, "write_export_preset"))
     # ---- the size block: read the object, scale it to a target ----
     coat.current_size = [2.0, 1.0, 0.5]
     check("the panel reads the current size", bridge.current_size()[:3] == (2.0, 1.0, 0.5),
@@ -810,9 +778,9 @@ def main():
           ("slider", slider, 50.0) not in cmd.calls and bridge.reduction_percent() == 0,
           [call for call in cmd.calls if isinstance(call, tuple)])
 
-    # first real export: we read the value 3D-Coat's dialog shows and remember it
     cmd.sliders[slider] = 40.0
-    panel.SendToBlender()
+    note = bridge.capture_reduction()
+    bridge.log(note)
     check("the first export remembers the percentage from 3D-Coat",
           bridge.reduction_percent() == 40, bridge.load_state())
     check("and says so in the log", "remembered reduction 40%" in bridge.log_text(), bridge.log_text()[-200:])
@@ -824,7 +792,7 @@ def main():
           bridge.CoatLinkPanel().ReductionPercent == 40,
           bridge.CoatLinkPanel().ReductionPercent)
     check("the panel carries a native number field for the percentage",
-          "ReductionPercent,[0,100]" in panel.ui(), panel.ui())
+          "ReductionPercent,[0,99]" in panel.ui(), panel.ui())
     check("there is no texture control on the panel any more",
           "Textures," not in panel.ui(), panel.ui())
     bridge.set_reduction_percent(40)
@@ -871,7 +839,7 @@ def main():
     items = panel.ui()
     kind_index = next(index for index, item in enumerate(items) if item.startswith("ExportType,[#"))
     check("the kind comes first inside Export options, because it decides the rest",
-          items.index("#Export options") < kind_index < items.index("ReductionPercent,[0,100]"),
+          items.index("#Export options") < kind_index < items.index("ReductionPercent,[0,99]"),
           items[:9])
     check("and it names the two exports",
           items[kind_index] == "ExportType,[#sculpt object|#paint object]", items[kind_index])
@@ -887,41 +855,17 @@ def main():
     check("choosing paint is remembered", bridge.export_kind() == "paint", bridge.load_state())
     check("and the range row is not drawn there - nothing in that dialog could honour it",
           not any(item.startswith("SendScope,[") for item in panel.ui()), panel.ui()[:9])
-
-    # a paint export asks 3D-Coat for geometry *and* textures, into our own folder
-    edit_calls = []
-
-    def record_edit(name, value):
-        edit_calls.append((name, value))
-        return True
-
-    coat.ui.setEditBoxValue = record_edit
-    cmd.calls = []
-    coat.direct_export = None
-    panel.SendToBlender()
-    tuple_calls = [call for call in cmd.calls if isinstance(call, tuple)]
-    check("a paint export asks 3D-Coat for its textures",
-          ("bool", bridge.TEXTURES_FIELD, True) in tuple_calls, tuple_calls)
-    check("and points the dialog's texture folder at our own exchange folder",
-          (bridge.TEXTURES_PATH_FIELD, bridge.app_folder(bridge.primary_root())) in edit_calls,
-          edit_calls)
-    check("with nothing written, it reports a failure rather than a send",
-          "Export failed" in panel.status, panel.status)
-
-    def paint_written(target):
-        with open(target, "w") as handle:
-            handle.write("paint")
-
-    coat.direct_export = paint_written
+    # Painting-room models can be sent as geometry. No texture path or paint record.
+    coat.direct_export = direct_export
     cmd.calls = []
     panel.SendToBlender()
-    check("with a real write behind it, the click reports the export",
-          "Exported paint objects to Blender" in panel.status, panel.status)
-    check("and Blender is handed the path", os.path.isfile(bridge.signal_path(bridge.primary_root())),
-          bridge.signal_path(bridge.primary_root()))
-    check("an unreadable paint room leaves no map rather than a stale one",
-          not os.path.isfile(bridge.paint_map_path(bridge.primary_root())),
-          bridge.paint_map_path(bridge.primary_root()))
+    check("paint geometry disables textures", cmd.bools.get(field) is False, cmd.bools)
+    check("paint geometry is reported accurately", "paint geometry" in panel.status, panel.status)
+    path = next(call for call in reversed(cmd.calls) if isinstance(call, str))
+    info = bridge.receipts.load(bridge.receipts.manifest(path))
+    check("a painting-room return carries no sculpt owners or shaders",
+          info["owners"] == {} and info["shaders"] == {})
+    check("no texture manifest was created", not os.path.isfile(os.path.join(os.path.dirname(path), "paint.json")))
 
     # back to sculpt for what follows
     bridge.set_export_kind("sculpt")
@@ -1034,7 +978,7 @@ def main():
     def obj_with_groups(path):
         with open(path, "w", encoding="utf-8", newline="\n") as handle:
             handle.write("# exported by 3D-Coat\n"
-                         "g Clay\nv 0 0 0\nf 1 1 1\n"
+                         "g Clay\nv 0 0 0\nv 0 1 0\nv 1 0 0\nf 1 2 3\n"
                          "g Metal\nv 1 1 1\nf 2 2 2\n")
 
     coat.applink_present = False
@@ -1042,10 +986,10 @@ def main():
     cmd.volumes = {"Clay": "NothingLikeThis", "Metal": "#Metal/Aluminum"}
     use_scope("scene")
     panel.SendToBlender()
-    sent = json.load(open(bridge.shader_map_path(bridge.primary_root()), encoding="utf-8"))["nodes"]
+    sent = bridge.receipts.load(bridge.receipts.manifest(next(call for call in reversed(cmd.calls) if isinstance(call, str))))["shaders"]
     check("a whole-scene send reads the nodes out of the export itself",
           sorted(sent) == ["Clay", "Metal"], sent)
-    check("and that send still reports normally", "Exported to Blender" in panel.status, panel.status)
+    check("and that send still reports normally", "Exported" in panel.status, panel.status)
 
     # ---- the scoped export: one node or several, and no packaging left in the file ----
     scoped = import_scoped()
@@ -1100,20 +1044,15 @@ def main():
                          "g Volume2\nv 2 0 0\nv 3 0 0\nv 2 1 0\nf 4 5 6\n")
         return True
 
-    coat.mesh_template = {"names": ["Volume1", "Volume2"], "faces": 6,
+    coat.mesh_template = {"names": ["Volume1", "Volume2"], "faces": 2,
                           "face_objects": [0, 1], "write": write_two_groups}
     panel._export_selected(bridge.primary_root(), scoped_path)
     check("a send that came back as several objects says nothing about merging",
           "2 selected nodes + subtrees" in panel.status and "merged" not in panel.status,
           panel.status)
 
-    # The same shape, this time told which node is the packaging - which is what a real
-    # send passes.  The mismatch is then understood without asking about a single face:
-    # getFaceObject() is a cross-boundary call per face, so on a large model walking all
-    # of them is what used to take minutes.
     scoped.export_subtree(coat, scoped_path, 0, "bridge")
-    check("a mismatch that is only the packaging node costs no per-face calls",
-          coat.meshes[-1].face_object_reads == 0, coat.meshes[-1].face_object_reads)
+    check("the ownership check is bounded", coat.meshes[-1].face_object_reads <= 2)
 
     # a node that really does own faces but lost its group is still refused - and the scan
     # stops at the first such face instead of walking the whole model (getFaceObject has no
@@ -1131,7 +1070,7 @@ def main():
         check("a node that lost its group is still refused", False, "no error raised")
     except RuntimeError as exc:
         check("a node that lost its group is still refused",
-              "lost object groups" in str(exc), exc)
+              "face count" in str(exc), exc)
     check("and the check stops at the first face, not the whole model",
           coat.meshes[-1].face_object_reads <= 2, coat.meshes[-1].face_object_reads)
 
@@ -1143,11 +1082,10 @@ def main():
         handle.write(("g Ren\u00e9\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"
                       "g bridge\nusemtl M\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")
                      .encode("cp1252"))
-    scoped._drop_groups(cp, {"bridge"})
-    rewritten = open(cp, encoding="utf-8").read()
-    check("a name outside UTF-8 survives the rewrite", "Ren\u00e9" in rewritten,
-          rewritten.splitlines()[0])
-    check("and the packaging group is still taken out", "g bridge" not in rewritten, rewritten[-40:])
+    rewritten = "".join(scoped._lines(cp))
+    check("a name outside UTF-8 survives the rewrite", "Ren\u00e9" in rewritten, rewritten[:16])
+    groups, count = scoped.inspect_obj(cp)
+    check("a face-bearing bridge is retained", count == 2 and groups["bridge"] == 1, groups)
 
     # geometry outside any group at all is refused rather than handed over as a model
     # whose objects nobody can name

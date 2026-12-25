@@ -19,10 +19,11 @@ with tempfile.TemporaryDirectory() as tmp:
     path.write_text('v 0 0 0\nv 1 0 0\nv 0 1 0\ng Turret\nf 1 2 3\ng Hull\nf 1 2 3\ng NewPart\nf 1 2 3\n')
     bridge.STATE['target'] = None
     names = bridge._import_and_link(bpy.context, str(path))
-    assert all(len(o.data.polygons)==1 for o in targets), names
+    assert all(len(o.data.polygons)==6 for o in targets), names
     assert targets[0].name == 'HullRenamed'
     assert len(unrelated.data.polygons)==6
-    assert len(bpy.data.objects)==4
-    print('PASS reversed return order maps each object; rename survives; unrelated collision preserved:', names)
+    assert len(bpy.data.objects)==6 and len(names)==3
+    assert all("unverified source" in name for name in names)
+    print('PASS legacy names leave all existing targets and unrelated objects intact', names)
 addon_utils.disable('coatlink', default_set=True)
 print("OBJECT NAME REGRESSION PASSED")

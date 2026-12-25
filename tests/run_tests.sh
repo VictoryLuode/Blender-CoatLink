@@ -8,7 +8,7 @@
 # Every regression script under tests/ is run in its own Blender session: they all
 # exercise the same add-on, and one aborted session must not hide the rest.
 
-set -uo pipefail
+set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=tests/find_tools.sh
@@ -19,46 +19,49 @@ if [ -z "$BLENDER" ]; then
     exit 2
 fi
 WORK="$(mktemp -d "${LOCALAPPDATA:-/tmp}/coatlink_test.XXXXXX")"
-WIN_WORK="$(cygpath -w "$WORK")"
-WIN_REPO="$(cygpath -w "$REPO")"
+WIN_WORK="$(native_path "$WORK")"
+WIN_REPO="$(native_path "$REPO")"
 SCRIPTS="$WORK/scripts"
 EXCHANGE="$WORK/Exchange"
 CONFIG="$WORK/config"
 REPORT="$WORK/report.json"
 
+COAT_PYTHON="$(find_coat_python || true)"
+export COAT_PYTHON BLENDER
+isolate_profile "$WORK"
 mkdir -p "$SCRIPTS/addons" "$EXCHANGE" "$CONFIG"
 cp -r "$REPO/coatlink" "$SCRIPTS/addons/"
 rm -rf "$SCRIPTS/addons/coatlink/__pycache__"
 
 echo "blender : $BLENDER"
-echo "scripts : $WIN_WORK\\scripts"
-echo "exchange: $WIN_WORK\\Exchange"
+echo "scripts : $WIN_WORK/scripts"
+echo "exchange: $WIN_WORK/Exchange"
 echo
 
 failed=0
 
 blender_run() {
-    BLENDER_USER_SCRIPTS="$WIN_WORK\\scripts" \
-    BLENDER_USER_CONFIG="$WIN_WORK\\config" \
-        "$BLENDER" --background --factory-startup --python-exit-code 1 "$@"
+    "$BLENDER" --background --factory-startup --python-exit-code 1 "$@"
 }
 
 # ---- the main suite: reports pass/fail counts into report.json ----------------
 echo "──────────────── tests/test_bridge.py (main suite) ────────────────"
 set +e
-blender_run --python "$WIN_REPO\\tests\\test_bridge.py" \
-    -- --exchange "$WIN_WORK\\Exchange" --report "$WIN_WORK\\report.json"
+blender_run --python "$WIN_REPO/tests/test_bridge.py" \
+    -- --exchange "$WIN_WORK/Exchange" --report "$WIN_WORK/report.json"
 status=$?
 set -e
 echo
 
 # ---- every standalone regression script --------------------------------------
-for script in test_receipts.py test_retry.py test_delayed_signal.py \
-              test_obj_groups.py test_object_names.py test_target_identity.py \
-              test_target_rename.py test_pull_history.py test_import_cursor.py; do
+for file in "$REPO"/tests/test_*.py; do
+    script="$(basename "$file")"
+    case "$script" in
+        test_bridge.py|test_coat_export.py) continue ;;
+    esac
     echo "──────────────── tests/$script ────────────────"
     set +e
-    blender_run --python "$WIN_REPO\\tests\\$script"
+    blender_run --python "$WIN_REPO/tests/$script"
     code=$?
     set -e
     [ "$code" -eq 0 ] || failed=1
@@ -69,7 +72,7 @@ if [ ! -f "$REPORT" ]; then
     echo "report: MISSING - the main suite did not run to completion"
     exit 1
 fi
-echo "report: $WIN_WORK\\report.json"
+echo "report: $WIN_WORK/report.json"
 echo "main suite exit status: $status"
 [ "$status" -eq 0 ] || failed=1
 

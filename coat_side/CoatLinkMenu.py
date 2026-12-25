@@ -115,8 +115,7 @@ def _write_if_changed(path, text):
                 if handle.read() == text:
                     return ""
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(text)
+        lib.receipts.write(path, text)
     except OSError as exc:
         log("%s could not be written: %s" % (os.path.basename(path), exc))
         return ""
@@ -228,7 +227,7 @@ def clean_old_installs(defer_classic=False):
     except OSError:
         names = []
     for name in names:
-        if name.startswith(MENU_ID + "_") and name.endswith(".xml"):
+        if name == "CoatLink_Old.xml":
             _remove(os.path.join(folder, name), report)
     for name in LEGACY_FILES:
         path = os.path.join(folder, name)
@@ -277,7 +276,6 @@ def ensure():
         classic = os.path.join(script_dir(), CLASSIC_FOLDER)
         report = clean_old_installs(defer_classic=_menu_files_name(classic))
         written = retire_menu_xml() + write_tools_xml()
-        lib.write_export_preset()      # the paint dialog's answers, pre-made
     except Exception as exc:
         log("registering the launcher failed: %s" % exc)
         return {"cleaned": report, "written": written}

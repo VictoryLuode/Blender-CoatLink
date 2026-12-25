@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # verify.sh — 一条命令回答「这个仓现在可发布吗？」
 #
-#   ./verify.sh           全量：版本一致 + 语法 + 端到端测试 + 打包依赖
+#   ./verify.sh           全量：版本一致 + 语法 + 两端离线测试 + 打包依赖
 #   ./verify.sh --quick   快速：只做版本一致 + 语法（改文档、小改时用）
 #
 # 退出码：0 = 全绿可发布；1 = 有失败。
@@ -103,7 +103,7 @@ else
   syntax_report="$("$PY" - <<'PYEOF' 2>&1
 import ast, pathlib
 bad = []
-for p in sorted(pathlib.Path("coatlink").rglob("*.py")):
+for p in sorted(p for d in ("coatlink", "coat_side", "tests") for p in pathlib.Path(d).rglob("*.py")):
     try:
         ast.parse(p.read_text(encoding="utf-8"), str(p))
     except SyntaxError as e:
@@ -112,23 +112,55 @@ print("\n".join(bad))
 PYEOF
 )"
   if [ -z "$syntax_report" ]; then
-    pass "all .py under coatlink/ parse"
+    pass "all .py under coatlink/, coat_side/ and tests/ parse"
   else
     fail "$syntax_report"
   fi
 fi
 
-# --------------------------------------------------------- 3. 端到端测试
+for script in *.sh coat_side/*.sh tests/*.sh coat_side/tests/*.sh; do
+  bash -n "$script" 2>/dev/null || fail "$script has a syntax error"
+done
+
+# 两端各带一份 receipts：装到两个程序里，必须逐字节相同
+if cmp -s coatlink/receipts.py coat_side/CoatLinkReceipts.py; then
+  pass "both halves carry the same receipts module"
+else
+  fail "coatlink/receipts.py and coat_side/CoatLinkReceipts.py differ"
+fi
+
+# 安装清单漏一个文件，装出来的插件就启动不了
+if [ -n "$PY" ]; then
+  list_report="$("$PY" -B - <<'PYEOF' 2>&1
+import pathlib, sys
+sys.path.insert(0, "coat_side")
+import CoatLinkInstall as setup
+for folder, names in (("coatlink", setup.BLENDER_FILES), ("coat_side", setup.SCRIPT_FILES)):
+    found = {p.name for p in pathlib.Path(folder).glob("*.py")} - {"CoatLinkInstall.py"}
+    for name in sorted(found ^ set(names)):
+        print(f"{folder}/{name} is not in both the folder and the install list")
+PYEOF
+)"
+  if [ -z "$list_report" ]; then
+    pass "the install lists match the source folders"
+  else
+    fail "$list_report"
+  fi
+fi
+
+# --------------------------------------------------------- 3. 离线测试（两端）
 if [ "$QUICK" -eq 1 ]; then
   step "3. tests  (skipped: --quick)"
 else
   step "3. tests"
   echo
-  if "$REPO/tests/run_tests.sh"; then
-    pass "tests/run_tests.sh green"
-  else
-    fail "tests/run_tests.sh reported failures (see output above)"
-  fi
+  for suite in tests/run_tests.sh coat_side/tests/run_tests.sh; do
+    if bash "$REPO/$suite"; then
+      pass "$suite green"
+    else
+      fail "$suite reported failures (see output above)"
+    fi
+  done
 fi
 
 # --------------------------------------------------------- 4. 打包依赖
@@ -149,7 +181,12 @@ fi
 # --------------------------------------------------------- 汇总
 echo
 if [ "$failed" -eq 0 ]; then
-  echo "VERIFY PASSED — this tree is releasable"
+  if [ "$QUICK" -eq 1 ]; then
+    echo "QUICK CHECKS PASSED — offline tests were not run"
+  else
+    echo "VERIFY PASSED — offline checks only"
+  fi
+  echo "live round trip: not covered here, run tests/live_roundtrip.sh"
 else
   echo "VERIFY FAILED"
 fi
