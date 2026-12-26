@@ -47,9 +47,26 @@ function Get-BlenderAddons {
     return $null
 }
 
+function Get-CoatPythonInFolder {
+    param([string] $Folder)
+    $runtimes = Get-ChildItem -LiteralPath $Folder -Filter 'python-*' -Directory -ErrorAction SilentlyContinue |
+        Sort-Object -Property @{Expression = {
+            if ($_.Name -match '^python-(\d+\.\d+(?:\.\d+)?)') { [version]$Matches[1] }
+            else { [version]'0.0' }
+        }} -Descending
+    foreach ($runtime in $runtimes) {
+        $binary = Join-Path $runtime.FullName 'python.exe'
+        if (Test-Path -LiteralPath $binary -PathType Leaf) { return $binary }
+    }
+}
+
 function Get-CoatPython {
     foreach ($candidate in @($env:COATLINK_PYTHON, $env:COAT_PYTHON)) {
         if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) { return $candidate }
+    }
+    if ($env:COAT_FILES_PATH) {
+        $custom = Get-CoatPythonInFolder $env:COAT_FILES_PATH
+        if ($custom) { return $custom }
     }
     $folders = @($env:COATLINK_DOCS, [Environment]::GetFolderPath('MyDocuments'))
     if ($env:USERPROFILE) { $folders += (Join-Path $env:USERPROFILE 'Documents') }
@@ -65,15 +82,8 @@ function Get-CoatPython {
                 if ($_.Name -match '^3D-?Coat-?(\d+)') { [int]$Matches[1] } else { 0 }
             }} -Descending
         foreach ($version in $versions) {
-            $runtimes = Get-ChildItem -LiteralPath $version.FullName -Filter 'python-*' -Directory -ErrorAction SilentlyContinue |
-                Sort-Object -Property @{Expression = {
-                    if ($_.Name -match '^python-(\d+\.\d+(?:\.\d+)?)') { [version]$Matches[1] }
-                    else { [version]'0.0' }
-                }} -Descending
-            foreach ($runtime in $runtimes) {
-                $binary = Join-Path $runtime.FullName 'python.exe'
-                if (Test-Path -LiteralPath $binary -PathType Leaf) { return $binary }
-            }
+            $binary = Get-CoatPythonInFolder $version.FullName
+            if ($binary) { return $binary }
         }
     }
     # A python on PATH may be the Windows Store stub, which opens the Store and

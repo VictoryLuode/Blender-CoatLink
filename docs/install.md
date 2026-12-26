@@ -73,12 +73,17 @@ macOS checks the home folder and Documents. Versioned data directories such as
 A `python.exe` on `PATH` may be the Windows Store stub, which opens the Store and runs
 nothing; the Windows command and PowerShell installers skip WindowsApps aliases.
 
-For what is left, three environment variables - and the `.cmd` doors read them too, so a
-double-click needs no arguments:
+If you use [3D-Coat's custom data folder](https://3dcoat.com/documentation/manual/getting-started/folders-structure/custom-documents-folder/),
+set `COAT_FILES_PATH` to the absolute folder containing `UserPrefs` for 3D-Coat, Blender
+and the installer. This also directs CoatLink's log and unit reports to that folder.
+The shared AppLinks exchange still follows the system Documents folder on Windows
+and the home directory on macOS. Check the exchange path in both applications with **Detect**.
 
-* `COATLINK_DOCS` - the Documents folder, when Windows' answer is not where 3D-Coat's data is
-* `COATLINK_PYTHON` - the Python to run the installer with, when 3D-Coat's own is not found
-* `COATLINK_PREFS` - the user folder outright, e.g. `D:\3DCoat-User\3DCoat\UserPrefs`
+You can also specify individual settings for setup.
+
+* `COATLINK_DOCS` sets the Documents path on Windows.
+* `COATLINK_PYTHON` selects a Python interpreter for setup.
+* `COATLINK_PREFS` sets the installer’s UserPrefs directory explicitly.
 
 ## Uninstalling
 

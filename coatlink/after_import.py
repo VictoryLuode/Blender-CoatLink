@@ -101,6 +101,12 @@ def documents_folder():
     return os.path.join(os.path.expanduser("~"), "Documents")
 
 
+def custom_data_folder():
+    """A process-wide 3D-Coat data override need not be named 3DCoat."""
+    folder = os.environ.get("COAT_FILES_PATH", "")
+    return os.path.normpath(folder) if os.path.isabs(folder) else ""
+
+
 def shared_log_path():
     """The log the 3D-Coat side and the Blender side both write to.
 
@@ -109,6 +115,9 @@ def shared_log_path():
     4.x line, so it is looked up rather than assumed; the folder 3D-Coat has
     already written to wins, because that is the one in use.
     """
+    custom = custom_data_folder()
+    if custom:
+        return os.path.join(custom, LOG_NAME)
     base = documents_folder()
     try:
         names = os.listdir(base)

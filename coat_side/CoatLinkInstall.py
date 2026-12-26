@@ -99,6 +99,11 @@ def coat_data_dirs(base):
 
 def coat_data_dir():
     """The 3D-Coat user data folder, or None when there is none yet."""
+    custom = os.environ.get("COAT_FILES_PATH")
+    if custom:
+        if not Path(custom).is_absolute():
+            raise ValueError("COAT_FILES_PATH must be an absolute 3D-Coat data directory")
+        return Path(custom)
     folders = coat_data_dirs(documents_dir())
     if not folders:
         return None
@@ -572,7 +577,10 @@ def main(argv=None):
         parser.error("--blender-only requires --addons")
     scripts = None
     if not args.blender_only:
-        scripts = Path(args.scripts) if args.scripts else user_prefs() / "Scripts"
+        try:
+            scripts = Path(args.scripts) if args.scripts else user_prefs() / "Scripts"
+        except ValueError as exc:
+            parser.error(str(exc))
     report = apply(scripts=scripts, addons=args.addons, remove=args.uninstall)
     if not report.verified or not args.quiet:
         describe(report)

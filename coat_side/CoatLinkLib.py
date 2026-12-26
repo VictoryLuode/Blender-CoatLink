@@ -168,9 +168,11 @@ def data_folder_of(start):
     folder = os.path.abspath(start)
     for _ in range(8):
         name = os.path.basename(folder).lower()
+        parent = os.path.dirname(folder)
+        if name == "scripts" and os.path.basename(parent).lower() == "userprefs":
+            return os.path.dirname(parent)
         if name.startswith("3dcoat") or name.startswith("3d-coat"):
             return folder
-        parent = os.path.dirname(folder)
         if parent == folder:     # reached the drive root
             break
         folder = parent
@@ -228,7 +230,7 @@ def documents_bases():
     """Candidate Documents folders, the one this script lives in first."""
     bases = []
     data = script_user_data()
-    if data:
+    if data and not os.environ.get("COAT_FILES_PATH"):
         bases.append(os.path.dirname(data))
     shell = windows_documents()
     if shell:
@@ -260,6 +262,9 @@ def user_data_dir():
     data = script_user_data()
     if data:
         return data
+    custom = os.environ.get("COAT_FILES_PATH", "")
+    if os.path.isabs(custom):
+        return os.path.normpath(custom)
     for base in documents_bases():
         for name in os.listdir(base) if os.path.isdir(base) else []:
             lowered = name.lower()

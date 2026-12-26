@@ -130,6 +130,9 @@ def coat_data_dirs():
     one in use; after that the newest name wins, because a machine can hold
     3DCoat2025 and 3DCoat2026 side by side.
     """
+    custom = after_import.custom_data_folder()
+    if custom:
+        return [custom]
     found = []
     for base in _documents_bases():
         try:
@@ -163,7 +166,8 @@ def _candidate_exchange_folders():
         roots.append(os.path.join(base, "AppLinks", "3D-Coat", "Exchange"))
     for folder in coat_data_dirs():
         roots.append(os.path.join(folder, "Exchange"))
-    roots.append(os.path.join(_documents_bases()[0], "3DCoat", "Exchange"))
+    if not after_import.custom_data_folder():
+        roots.append(os.path.join(_documents_bases()[0], "3DCoat", "Exchange"))
     return [os.path.normpath(root) for root in dict.fromkeys(roots)]
 
 

@@ -34,6 +34,7 @@ isolate_profile() {
     local root
     root="$(native_path "$1")" || return 1
     mkdir -p "$root/home/Documents" "$root/extensions" "$root/config" "$root/scripts/addons" || return 1
+    unset COAT_FILES_PATH COATLINK_PREFS
     export HOME="$root/home" USERPROFILE="$root/home" COATLINK_DOCS="$root/home/Documents"
     export BLENDER_USER_RESOURCES="$root/resources" BLENDER_USER_EXTENSIONS="$root/extensions"
     export BLENDER_USER_CONFIG="$root/config" BLENDER_USER_SCRIPTS="$root/scripts"
@@ -153,6 +154,9 @@ find_coat_python() {
             2>/dev/null | tr -d '\r' || true)"
     fi
     local -a group=()
+    if [ -n "${COAT_FILES_PATH:-}" ]; then
+        group=( "$COAT_FILES_PATH"/python-*/python.exe "$COAT_FILES_PATH"/python-*/bin/python3 )
+    fi
     local -a bases=("$documents")
     if [[ "$(uname -s)" == Darwin ]]; then bases+=("$HOME"); fi
     bases+=("$HOME/Documents")
@@ -161,10 +165,10 @@ find_coat_python() {
         if [ -n "$drive" ]; then bases+=("$drive/Documents" "$drive"); fi
     done
     for base in "${bases[@]}"; do
+        if [ "${#group[@]}" -gt 0 ]; then break; fi
         [ -n "$base" ] && [ -d "$base" ] || continue
         group=( "$base"/3DCoat*/python-*/python.exe "$base"/3DCoat*/python-*/bin/python3
                 "$base"/3D-Coat*/python-*/python.exe "$base"/3D-Coat*/python-*/bin/python3 )
-        [ "${#group[@]}" -gt 0 ] && break
     done
     if [ "$had_nullglob" -eq 0 ]; then shopt -u nullglob; fi
     if [ "${#group[@]}" -eq 0 ]; then return 1; fi

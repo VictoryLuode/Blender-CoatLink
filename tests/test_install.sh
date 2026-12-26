@@ -138,6 +138,11 @@ BLENDER_CONFIG_DIR="$AUTO" BLENDER_ADDON_DIR='' \
         "$COATLINK_DOCS/3DCoat2026/python-3.9/python.exe" \
         "$COATLINK_DOCS/3DCoat2026/python-3.12/python.exe" "$HOME/3DCoat2026/python-3.12/bin/python3"
     [ "$(find_coat_python)" = "$COATLINK_DOCS/3DCoat2026/python-3.12/python.exe" ]
+    export COAT_FILES_PATH="$TMP/custom clay data"
+    mkdir -p "$COAT_FILES_PATH/python-3.11"
+    touch "$COAT_FILES_PATH/python-3.11/python.exe"
+    [ "$(find_coat_python)" = "$COAT_FILES_PATH/python-3.11/python.exe" ]
+    unset COAT_FILES_PATH
     uname() { printf '%s\n' Darwin; }
     export COATLINK_DOCS="$HOME/Documents"
     [ "$(find_coat_python)" = "$HOME/3DCoat2026/python-3.12/bin/python3" ]

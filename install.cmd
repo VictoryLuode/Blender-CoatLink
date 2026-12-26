@@ -7,7 +7,7 @@ rem editing, nothing to configure.
 rem
 rem   COATLINK_PYTHON   optional: the Python to use
 rem   COATLINK_PREFS    optional: 3D-Coat's UserPrefs folder
-rem   COATLINK_COAT_DIR optional: 3D-Coat's program folder (for the button icons)
+rem   COAT_FILES_PATH   optional: 3D-Coat's custom folder containing UserPrefs
 rem
 rem Pass ..\install.cmd --uninstall to take it back out.
 
@@ -18,6 +18,10 @@ set "PY="
 
 rem COATLINK_PYTHON=... points at a Python when the search below cannot find one
 if defined COATLINK_PYTHON if exist "%COATLINK_PYTHON%" set "PY=%COATLINK_PYTHON%"
+
+if not defined PY if defined COAT_FILES_PATH for /d %%D in ("%COAT_FILES_PATH%\python-*") do (
+    if not defined PY if exist "%%~D\python.exe" set "PY=%%~D\python.exe"
+)
 
 rem 3D-Coat ships its own Python - in its Documents folder, and that is not always
 rem %USERPROFILE%\Documents: redirect Documents to OneDrive and it lives there.
