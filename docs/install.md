@@ -14,8 +14,8 @@ every `ExtraMenuItems` XML needs an **absolute** script path - `%USERPROFILE%\�
 `Scripts/…` relative to the user folder all fail in a live 3D-Coat - and a pack cannot register an
 extension either: a `cExtension` folder that is not listed in `cExtensions/startup.txt` is not
 loaded, and a pack can only replace that file, never add a line to it.  So the extension writes
-its own two XML files the first time 3D-Coat starts it, and the tick in the Extensions panel is the
-one step no package can do on your behalf.  Every door ends in the same folder, so switching
+the tool-button XML at startup and registers the Scripts menu entry with the running host.
+The tick in the Extensions panel enables that startup code.  Every door ends in the same folder, so switching
 between them changes nothing.
 
 The rest of this page is for the case where you would rather place the files yourself, or where
@@ -35,11 +35,11 @@ it ships) moves with it.
 | Menu entry and tool buttons | - | the entry is inserted into 3D-Coat's own menu list; `…\Scripts\ExtraMenuItems\CoatLinkTools.xml` (tool buttons), written by the extension itself on its first start: the `Command` entries carry absolute paths, so they cannot be shipped |
 
 An earlier build called everything `CoatBridge` / `coat_bridge`: the add-on folder, the 3D-Coat
-scripts folder (now `Scripts\CoatLink`), the exchange folder (now `<exchange>\CoatLinkBridge`), the
+scripts folder (now `Scripts\cExtensions\CoatLink`), the exchange folder (now `<exchange>\CoatLinkBridge`), the
 shared log and state file (now `CoatLink.log` / `CoatLink.json`) and the tool and menu ids (now
 `CoatLink_*`).  Both installers clear the old name away: `install.sh` / `install.ps1` move the
 old `coat_bridge` add-on folder to `<scripts>\coat_bridge.removed-<id>`, and the 3D-Coat
-installer moves `Scripts\CoatBridge` to `Scripts\CoatBridge.removed` and deletes the old
+extension moves `Scripts\CoatBridge` to `Scripts\CoatBridge.removed` on startup and removes the old
 `CoatBridge.xml` / `CoatBridgeTools.xml` — that deletion is what takes the old tool buttons
 away.  Installing the add-on by hand from the zip instead?  Delete the `coat_bridge` folder
 yourself, so Blender's list shows one CoatLink and not two.
@@ -63,20 +63,15 @@ is written there.
 
 ### When the folders are somewhere else
 
-Nothing is hardcoded.  The program folder comes from the uninstall entries Windows keeps (so an
-install in a folder of your own, on any drive, is found), the Program Files folders this system
-actually spells are read from the environment, every drive is looked at, and per-user `AppData`
-installs are covered.  The user folder follows Windows' own Documents folder, and the folder
-name under it is matched rather than assumed - 3D-Coat names it after the version on recent
-builds (`3DCoat2025`, `3DCoat2026`) and carried a hyphen in the 4.x line (`3D-CoatV48`).  The
-same matching is used for the Python 3D-Coat ships, so a versioned data folder does not hide
-it.  Only folders that really hold 3D-Coat data count (`UserPrefs` or `Scripts` inside), which
-is what keeps a Documents folder that merely contains a `3DCoat` folder - one this bridge
-wrote its own log into - from being mistaken for 3D-Coat's.
+The shell installers compare Blender version numbers, so 5.10 takes precedence
+over 5.9. A new profile with only a `config` directory can receive its first add-on.
+For 3D-Coat the Python installer looks for a data folder with `UserPrefs` or `Scripts`.
+Windows uses the system Documents folder and checks redirected locations such as OneDrive.
+macOS checks the home folder and Documents. Versioned data directories such as
+`3DCoat2026` are supported. To target a specific installation, supply its Scripts path.
 
 A `python.exe` on `PATH` may be the Windows Store stub, which opens the Store and runs
-nothing; the doors refuse that path and any candidate that cannot actually run, instead of
-quietly doing nothing.
+nothing; the Windows command and PowerShell installers skip WindowsApps aliases.
 
 For what is left, three environment variables - and the `.cmd` doors read them too, so a
 double-click needs no arguments:
@@ -94,6 +89,12 @@ installs; use one of these to take it out again).
 `install.sh` and `install.ps1` handle both halves unless told otherwise.  `install.cmd` and the
 Python installer handle the 3D-Coat half; add `--addons <folder>` to include Blender.  Each
 removes the scripts and menu files CoatLink installed and its line in `startup.txt`.  Panel
-settings, models in the exchange folder and any file it did not install stay where they are.
-If one step fails, the files already changed are put back and the exit status is 1.  The
-same applies to an install.
+settings, models in the exchange folder and other files in the extension folder stay where they are.
+If you customized the room buttons, uninstall saves the original bytes under
+`ExtraMenuItems/CoatLinkTools.xml.bak` or a numbered backup when that name is taken.
+The panel's **Remove tool buttons** uses the same rule. To restore a layout after
+reinstalling, check the script paths in the backup and copy it back to `CoatLinkTools.xml`
+with 3D-Coat closed.
+If setup fails, it exits with status 1 and attempts to restore its earlier writes.
+A file edited by another application during setup stays as edited. The setup report
+identifies any files it could not restore.

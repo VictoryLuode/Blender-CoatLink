@@ -17,6 +17,10 @@ BLENDER_BIN="$(find_blender || true)"
 TMP="$(mktemp -d "${LOCALAPPDATA:-/tmp}/coatlink_install_test.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
+# Also isolate standalone runs, before loading the installed add-on in Blender.
+COAT_PYTHON="$(find_coat_python || true)"
+export COAT_PYTHON
+isolate_profile "$TMP/profile" || exit 1
 failed=0
 check() {  # check <name> <yes|no> [detail]
     if [ "$2" = "yes" ]; then
@@ -43,7 +47,7 @@ for name in __init__.py applink.py bridge.py geometry.py inbox.py receipts.py tr
     [ -f "$ADDONS/coatlink/$name" ] && check "installed coatlink/$name" yes \
         || check "installed coatlink/$name" no
 done
-[ -z "$(find "$ADDONS/coatlink" -name __pycache__ -print -quit)" ] \
+[ -z "$(find "$ADDONS/coatlink" -name __pycache__ -print)" ] \
     && check "no byte-code cache in the installed add-on" yes \
     || check "no byte-code cache in the installed add-on" no
 
@@ -56,7 +60,7 @@ grep -qx "CoatLink" "$SCRIPTS/cExtensions/startup.txt" \
     && check "3D-Coat is told to load it" yes || check "3D-Coat is told to load it" no
 
 # the real proof: Blender boots with that script folder and enables the add-on
-out="$(BLENDER_USER_SCRIPTS="$(cygpath -w "$TMP/blender/5.2/scripts")" \
+out="$(BLENDER_USER_SCRIPTS="$(native_path "$TMP/blender/5.2/scripts")" \
     "$BLENDER_BIN" --background --factory-startup --python-exit-code 1 \
     --python-expr "import bpy; bpy.ops.preferences.addon_enable(module='coatlink'); a = bpy.context.preferences.addons.get('coatlink'); print('ADDON-ENABLED', a.module if a else 'MISSING')" 2>&1)"
 case "$out" in
@@ -68,7 +72,7 @@ esac
 ADDONS2="$TMP/blender-only/scripts/addons"
 mkdir -p "$ADDONS2"
 bash "$REPO/install.sh" --coat-only "$ADDONS2" "$SCRIPTS" "$COAT" > /dev/null 2>&1
-[ -z "$(find "$ADDONS2" -mindepth 1 -print -quit)" ] \
+[ -z "$(find "$ADDONS2" -mindepth 1 -print)" ] \
     && check "--coat-only leaves the Blender side alone" yes \
     || check "--coat-only leaves the Blender side alone" no
 
@@ -98,7 +102,7 @@ bash "$REPO/install.sh" "$ADDONS" "$SCRIPTS" "$COAT" > "$TMP/upgrade.log" 2>&1
 [ -d "$ADDONS/coat_bridge" ] \
     && check "the older coat_bridge folder leaves Blender's search path" no \
     || check "the older coat_bridge folder leaves Blender's search path" yes
-moved="$(find "$(dirname "$ADDONS")" -maxdepth 1 -name 'coat_bridge.removed-*' -type d -print -quit)"
+moved="$(find "$(dirname "$ADDONS")" -maxdepth 1 -name 'coat_bridge.removed-*' -type d -print)"
 if [ -n "$moved" ] && [ -f "$moved/OLD-BUILD.txt" ]; then
     check "the older build is kept beside the add-ons folder, not deleted" yes
 else
@@ -107,6 +111,40 @@ fi
 grep -q "moved the older coat_bridge build aside" "$TMP/upgrade.log" \
     && check "the installer says where the older build went" yes \
     || check "the installer says where the older build went" no
+
+# Autodetection uses version components, ignoring unrelated backup folders.
+AUTO="$TMP/autodetect"
+for version in 5.9 backup; do
+    mkdir -p "$AUTO/$version/scripts/addons"
+done
+mkdir -p "$AUTO/5.10/config"
+BLENDER_CONFIG_DIR="$AUTO" BLENDER_ADDON_DIR='' \
+    bash "$REPO/install.sh" --blender-only > "$TMP/auto.log" 2>&1
+[ -f "$AUTO/5.10/scripts/addons/coatlink/__init__.py" ] \
+    && [ ! -d "$AUTO/backup/scripts/addons/coatlink" ] \
+    && [ ! -d "$AUTO/5.9/scripts/addons/coatlink" ] \
+    && check "automatic detection selects the highest numeric Blender version" yes \
+    || check "automatic detection selects the highest numeric Blender version" no
+
+# Discovery on a clean Darwin-style profile and a redirected Windows profile.
+(
+    set -eu
+    unset BLENDER_CONFIG_DIR BLENDER_ADDON_DIR COAT_PYTHON
+    export HOME="$TMP/test home" COATLINK_DOCS="$TMP/redirected documents"
+    mkdir -p "$COATLINK_DOCS/3DCoat2025/python-3.14" "$COATLINK_DOCS/3DCoat2026/python-3.9" \
+        "$COATLINK_DOCS/3DCoat2026/python-3.12" "$HOME/Library/Application Support/Blender/5.10/config" \
+        "$HOME/3DCoat2026/python-3.12/bin"
+    touch "$COATLINK_DOCS/3DCoat2025/python-3.14/python.exe" \
+        "$COATLINK_DOCS/3DCoat2026/python-3.9/python.exe" \
+        "$COATLINK_DOCS/3DCoat2026/python-3.12/python.exe" "$HOME/3DCoat2026/python-3.12/bin/python3"
+    [ "$(find_coat_python)" = "$COATLINK_DOCS/3DCoat2026/python-3.12/python.exe" ]
+    uname() { printf '%s\n' Darwin; }
+    export COATLINK_DOCS="$HOME/Documents"
+    [ "$(find_coat_python)" = "$HOME/3DCoat2026/python-3.12/bin/python3" ]
+    [ "$(find_blender_addons)" = "$HOME/Library/Application Support/Blender/5.10/scripts/addons" ]
+)
+[ "$?" -eq 0 ] && check "Darwin paths, redirected Documents and numeric Python versions" yes \
+    || check "Darwin paths, redirected Documents and numeric Python versions" no
 
 # idempotent
 bash "$REPO/install.sh" "$ADDONS" "$SCRIPTS" "$COAT" > /dev/null 2>&1

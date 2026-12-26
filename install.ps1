@@ -28,17 +28,6 @@ param(
 $ErrorActionPreference = 'Stop'
 $Repo = Split-Path -Parent $MyInvocation.MyCommand.Path
 
-function Find-Newest {
-    # newest path matching a wildcard, or $null
-    param([string[]] $Patterns)
-    foreach ($pattern in $Patterns) {
-        $hits = @(Get-ChildItem -Path $pattern -ErrorAction SilentlyContinue |
-                  Sort-Object -Property Name | Select-Object -Last 1)
-        if ($hits.Count -gt 0) { return $hits[0].FullName }
-    }
-    return $null
-}
-
 function Get-BlenderAddons {
     if ($BlenderAddons) { return $BlenderAddons }
     if ($env:BLENDER_ADDON_DIR) { return $env:BLENDER_ADDON_DIR }
@@ -48,7 +37,8 @@ function Get-BlenderAddons {
     $versions = @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue |
         Where-Object {
             $_.Name -match '^\d+\.\d+(\.\d+)?$' -and
-            (Test-Path -LiteralPath (Join-Path $_.FullName 'scripts\addons') -PathType Container)
+            ((Test-Path -LiteralPath (Join-Path $_.FullName 'config') -PathType Container) -or
+             (Test-Path -LiteralPath (Join-Path $_.FullName 'scripts\addons') -PathType Container))
         } |
         Sort-Object -Property @{Expression = { [version]$_.Name }} -Descending)
     if ($versions.Count -gt 0) {
@@ -57,40 +47,35 @@ function Get-BlenderAddons {
     return $null
 }
 
-function Get-DocumentsDir {
-    # Windows' own Documents folder.  %USERPROFILE%\Documents is only a guess, and
-    # a machine that redirects Documents to OneDrive keeps 3D-Coat's data - and its
-    # bundled Python - there instead.
-    if ($env:COATLINK_DOCS) { return $env:COATLINK_DOCS }
-    $candidates = @()
-    $shell = [Environment]::GetFolderPath('MyDocuments')
-    if ($shell) { $candidates += $shell }
-    if ($env:USERPROFILE) { $candidates += (Join-Path $env:USERPROFILE 'Documents') }
-    foreach ($var in 'OneDrive', 'OneDriveCommercial', 'OneDriveConsumer') {
-        $base = [Environment]::GetEnvironmentVariable($var)
-        if ($base) { $candidates += (Join-Path $base 'Documents'); $candidates += $base }
-    }
-    foreach ($path in $candidates) {
-        if (Test-Path (Join-Path $path '3DCoat')) { return $path }
-    }
-    return $candidates[0]
-}
-
 function Get-CoatPython {
-    # 3D-Coat ships its own Python folder: using it means nothing has to be installed
-    if ($env:COATLINK_PYTHON -and (Test-Path $env:COATLINK_PYTHON)) { return $env:COATLINK_PYTHON }
-    if ($env:COAT_PYTHON -and (Test-Path -LiteralPath $env:COAT_PYTHON)) { return $env:COAT_PYTHON }
-    $patterns = @()
-    # the folder is named after the version on recent builds (3DCoat2025, 3DCoat2026)
-    foreach ($dir in @((Get-DocumentsDir), (Join-Path $env:USERPROFILE 'Documents'))) {
-        if ($dir) { $patterns += (Join-Path $dir '3DCoat*\python-*\python.exe') }
+    foreach ($candidate in @($env:COATLINK_PYTHON, $env:COAT_PYTHON)) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) { return $candidate }
     }
-    foreach ($var in 'OneDrive', 'OneDriveCommercial', 'OneDriveConsumer') {
-        $base = [Environment]::GetEnvironmentVariable($var)
-        if ($base) { $patterns += (Join-Path $base 'Documents\3DCoat*\python-*\python.exe') }
+    $folders = @($env:COATLINK_DOCS, [Environment]::GetFolderPath('MyDocuments'))
+    if ($env:USERPROFILE) { $folders += (Join-Path $env:USERPROFILE 'Documents') }
+    foreach ($base in @($env:OneDrive, $env:OneDriveCommercial, $env:OneDriveConsumer)) {
+        if ($base) { $folders += (Join-Path $base 'Documents'); $folders += $base }
     }
-    $bundled = Find-Newest @($patterns)
-    if ($bundled) { return $bundled }
+    foreach ($root in $folders) {
+        if (-not $root) { continue }
+        # Compare data and interpreter folders. Every candidate has the same leaf name.
+        $versions = Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^3D-?Coat' } |
+            Sort-Object -Property @{Expression = {
+                if ($_.Name -match '^3D-?Coat-?(\d+)') { [int]$Matches[1] } else { 0 }
+            }} -Descending
+        foreach ($version in $versions) {
+            $runtimes = Get-ChildItem -LiteralPath $version.FullName -Filter 'python-*' -Directory -ErrorAction SilentlyContinue |
+                Sort-Object -Property @{Expression = {
+                    if ($_.Name -match '^python-(\d+\.\d+(?:\.\d+)?)') { [version]$Matches[1] }
+                    else { [version]'0.0' }
+                }} -Descending
+            foreach ($runtime in $runtimes) {
+                $binary = Join-Path $runtime.FullName 'python.exe'
+                if (Test-Path -LiteralPath $binary -PathType Leaf) { return $binary }
+            }
+        }
+    }
     # A python on PATH may be the Windows Store stub, which opens the Store and
     # runs nothing - that is not an interpreter, and picking it would make the
     # installer look like it did nothing at all.

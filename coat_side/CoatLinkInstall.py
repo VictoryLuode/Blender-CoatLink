@@ -27,7 +27,7 @@ default icon rather than installing one into the program folder.
 """
 
 import argparse
-import json
+import importlib.util
 import os
 import string
 import tempfile
@@ -54,54 +54,7 @@ SCRIPT_FILES = (
     "CoatLink_Setup.py",
 )
 
-ICON_FILES = (
-    "CoatLink.png",
-    "CoatLink_Send.png",
-    "CoatLink_Pull.png",
-    "CoatLink_Setup.png",
-)
-
 MENU_FILES = ("CoatLink.xml", "CoatLinkTools.xml")
-
-#: layouts this project used before; removed on sight so an upgrade cannot leave
-#: a second copy of the bridge behind
-STALE_FILES = (
-    "CoatLink.py",
-    "CoatLinkQt.py",
-    "CoatLinkDialog.py",
-)
-
-#: what a release from before the rename installed (`CoatBridge`): a whole second copy of
-#: the scripts, the two XML files that make its buttons, and its icons.  The scripts folder
-#: is moved aside (never deleted); the XML and the icons go, because they would keep drawing
-#: buttons that point at scripts which are no longer there.
-LEGACY_APP_DIRNAME = "CoatBridge"
-LEGACY_MENU_FILES = ("CoatBridge.xml", "CoatBridgeTools.xml")
-LEGACY_ICON_FILES = (
-    "CoatBridge.png",
-    "CoatBridge_Send.png",
-    "CoatBridge_Pull.png",
-    "CoatBridge_Setup.png",
-)
-
-TOOLS_TEMPLATE = "tools/CoatLinkTools.xml.in"
-PLACEHOLDER = "__SCRIPT_DIR__"
-
-MENU_XML = """<ClassArray.ExtraMenuItem>
-\t<ExtraMenuItem>
-\t\t<MenuPath>Scripts</MenuPath>
-\t\t<MenuItem>CoatLink</MenuItem>
-\t\t<inRoom></inRoom>
-\t\t<inSection></inSection>
-\t\t<Command>script:{script_dir}/CoatLink_Setup.py</Command>
-\t</ExtraMenuItem>
-</ClassArray.ExtraMenuItem>
-"""
-
-
-def windows_path(path):
-    """3D-Coat's XML wants forward slashes, whatever the shell gave us."""
-    return str(path).replace("\\", "/")
 
 
 def user_prefs():
@@ -372,21 +325,6 @@ def program_dir():
     return sorted(found, key=lambda path: (path.name.lower(), str(path).lower()))[-1]
 
 
-def read_payload():
-    """The files to install, read from beside this module.
-
-    The single-file build replaces this with an embedded copy of the same files.
-    """
-    scripts = {}
-    for name in SCRIPT_FILES:
-        scripts[name] = (HERE / name).read_bytes()
-    icons = {}
-    for name in ICON_FILES:
-        icons[name] = (HERE / "icon" / name).read_bytes()
-    template = (HERE / TOOLS_TEMPLATE).read_text(encoding="utf-8")
-    return {"scripts": scripts, "icons": icons, "tools_xml": template}
-
-
 class Report(object):
     def __init__(self):
         self.written = []
@@ -414,11 +352,19 @@ def extension_dir(scripts_dir):
     return Path(scripts_dir) / "cExtensions" / APP_DIRNAME
 
 
-def _startup_changes(scripts_dir, remove):
+def _read_if_present(path):
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def _startup_changes(scripts_dir, remove, originals):
     path = startup_path(scripts_dir)
-    if remove and not path.exists():
+    originals[path] = _read_if_present(path)
+    if remove and originals[path] is None:
         return {}
-    original = path.read_bytes() if path.exists() else b""
+    original = originals[path] or b""
     body = original.decode("utf-8-sig")
     ending = "\r\n" if "\r\n" in body else "\n"
     lines = body.splitlines(keepends=True)
@@ -433,7 +379,8 @@ def _startup_changes(scripts_dir, remove):
         return {}
     plan = {}
     backup = path.with_name(path.name + ".bak")
-    if not remove and path.exists() and not backup.exists():
+    if not remove and originals[path] is not None and not backup.exists():
+        originals[backup] = None
         plan[backup] = original
     plan[path] = changed
     return plan
@@ -483,6 +430,24 @@ def _files(plan, source, target, names, remove):
                 plan[path] = None
 
 
+def _plan_menu_removal(scripts, plan, originals):
+    # Read the same template as the running extension, without loading the host API.
+    spec = importlib.util.spec_from_file_location("CoatLinkMenu", HERE / "CoatLinkMenu.py")
+    menu = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(menu)
+    for name in OWNED_MENU:
+        path = scripts / "ExtraMenuItems" / name
+        _check_target(path, scripts)
+        if path.exists():
+            data = path.read_bytes()
+            originals[path] = data
+            backup = menu.layout_backup(str(path), data)
+            if backup:
+                originals[Path(backup)] = None
+                plan[Path(backup)] = data
+            plan[path] = None
+
+
 def apply(scripts=None, addons=None, remove=False, report=None):
     """Preflight both halves before the first write. Restore earlier files on failure."""
     report = report or Report()
@@ -497,33 +462,36 @@ def apply(scripts=None, addons=None, remove=False, report=None):
             _files(plan, HERE.parent / "coatlink", target, BLENDER_FILES, remove)
         if scripts is not None:
             scripts = Path(scripts).absolute()
-            if not scripts.is_dir():
+            if not scripts.is_dir() and (not remove or scripts.exists()):
                 raise OSError("3D-Coat Scripts folder missing: %s" % scripts)
             roots.append(scripts)
             target = extension_dir(scripts)
             targets.append(target)
             _files(plan, HERE, target, SCRIPT_FILES, remove)
             _check_target(startup_path(scripts), scripts)
-            plan.update(_startup_changes(scripts, remove))
+            plan.update(_startup_changes(scripts, remove, original))
             if remove:
-                for name in OWNED_MENU:
-                    plan[scripts / "ExtraMenuItems" / name] = None
-        for path in plan:
-            base = next(root for root in roots if root in path.parents)
+                _plan_menu_removal(scripts, plan, original)
+        bases = {path: next(root for root in roots if root in path.parents) for path in plan}
+        for path, base in bases.items():
             _check_target(path, base)
-            original[path] = path.read_bytes() if path.exists() else None
+            # Keep the bytes used to compute registration changes and layout backups.
+            # A new snapshot here could silently replace another program's edits.
+            if path not in original:
+                original[path] = _read_if_present(path)
         for path, data in plan.items():
+            _check_target(path, bases[path])
+            if _read_if_present(path) != original[path]:
+                raise OSError("File changed during setup: %s" % path)
             if data == original[path]:
                 continue
-            if (path.read_bytes() if path.exists() else None) != original[path]:
-                raise OSError("File changed during setup: %s" % path)
             for folder in path.parents:
                 if folder.exists():
                     break
                 created.add(folder)
             applied.append(path)
             _atomic(path, data)
-            if (path.read_bytes() if path.exists() else None) != data:
+            if _read_if_present(path) != data:
                 raise OSError("Read-back mismatch: %s" % path)
             (report.written if data is not None else report.removed).append(path)
         if scripts is not None:
@@ -540,6 +508,9 @@ def apply(scripts=None, addons=None, remove=False, report=None):
                 aside = addons.parent / ("coat_bridge.removed-" + uuid.uuid4().hex)
                 legacy.rename(aside)
                 report.line("moved the older coat_bridge build aside to %s" % aside)
+        for path in report.written:
+            if remove and path.name.startswith("CoatLinkTools.xml.bak"):
+                report.line("Saved custom tool layout in " + str(path))
         for target in targets:
             report.line(("Removed owned files in " if remove else "Installed in ") + str(target))
             if remove:
@@ -551,8 +522,13 @@ def apply(scripts=None, addons=None, remove=False, report=None):
         report.removed.clear()
         for path in reversed(applied):
             try:
-                if (path.read_bytes() if path.exists() else None) != original[path]:
-                    _atomic(path, original[path])
+                _check_target(path, bases[path])
+                current = _read_if_present(path)
+                if current == original[path]:
+                    continue
+                if current != plan[path]:
+                    raise OSError("Preserved an external edit during rollback")
+                _atomic(path, original[path])
             except OSError as error:
                 report.skipped.append(("rollback " + str(path), str(error)))
     for folder in sorted(created, key=lambda p: len(p.parts), reverse=True):

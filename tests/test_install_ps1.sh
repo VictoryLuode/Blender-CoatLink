@@ -119,9 +119,10 @@ fi
 
 # Automatic detection must sort version directories, not identical 'addons' leaves.
 AUTO="$TMP/autodetect"
-for version in 3.6 4.0 4.1 4.2 4.3 4.4 4.5 5.0 5.1 5.2 5.9 5.10 backup; do
+for version in 3.6 4.0 4.1 4.2 4.3 4.4 4.5 5.0 5.1 5.2 5.9 backup; do
     mkdir -p "$AUTO/$version/scripts/addons"
 done
+mkdir -p "$AUTO/5.10/config"
 BLENDER_CONFIG_DIR="$(cygpath -w "$AUTO")" BLENDER_ADDON_DIR='' \
 MSYS2_ARG_CONV_EXCL='*' "$PS" -NoProfile -ExecutionPolicy Bypass \
     -File "$(cygpath -w "$REPO/install.ps1")" -BlenderOnly > "$TMP/auto.log" 2>&1

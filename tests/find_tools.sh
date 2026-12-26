@@ -51,8 +51,11 @@ find_blender() {
     shopt -s nullglob
 
     if [[ "$(uname -s)" == Darwin ]]; then
+        local -a apps=( /Applications/Blender*.app/Contents/MacOS/Blender
+                        "$HOME"/Applications/Blender*.app/Contents/MacOS/Blender )
+        if [ "$had_nullglob" -eq 0 ]; then shopt -u nullglob; fi
         local binary
-        for binary in /Applications/Blender*.app/Contents/MacOS/Blender "$HOME"/Applications/Blender*.app/Contents/MacOS/Blender; do
+        for binary in ${apps[@]+"${apps[@]}"}; do
             if [ -x "$binary" ]; then printf '%s\n' "$binary"; return 0; fi
         done
         return 1
@@ -61,6 +64,8 @@ find_blender() {
     local drive
 
     # a normal installer
+    all+=( "${PROGRAMFILES:-/c/Program Files}/Blender Foundation"/Blender*/blender.exe )
+    all+=( "${LOCALAPPDATA:-$HOME/AppData/Local}/Programs/Blender Foundation"/Blender*/blender.exe )
     all+=( "$HOME"/AppData/Local/Programs/Blender*/*/blender.exe )
     all+=( "/c/Program Files/Blender Foundation"/Blender*/*/blender.exe )
     all+=( "/d/Program Files/Blender Foundation"/Blender*/*/blender.exe )
@@ -113,22 +118,23 @@ find_blender_addons() {
     local had_nullglob=0
     if shopt -q nullglob; then had_nullglob=1; fi
     shopt -s nullglob
+    local root version dir mac=0
     if [[ "$(uname -s)" == Darwin ]]; then
-        local mac_root="${BLENDER_CONFIG_DIR:-$HOME/Library/Application Support/Blender}"
-        local version dir
-        version="$(for dir in "$mac_root"/*; do
-            [ -d "$dir" ] && basename "$dir"
-        done | awk '/^[0-9]+\.[0-9]+$/' | sort -t. -k1,1n -k2,2n | tail -1)"
-        if [ "$had_nullglob" -eq 0 ]; then shopt -u nullglob; fi
-        [ -n "$version" ] || return 1
-        printf '%s\n' "$mac_root/$version/scripts/addons"
-        return
+        mac=1
+        root="${BLENDER_CONFIG_DIR:-$HOME/Library/Application Support/Blender}"
+    else
+        root="${BLENDER_CONFIG_DIR:-${APPDATA:-$HOME/AppData/Roaming}/Blender Foundation/Blender}"
     fi
-    local root="${BLENDER_CONFIG_DIR:-$HOME/AppData/Roaming/Blender Foundation/Blender}"
-    local -a group=( "$root"/*/scripts/addons )
+    # All leaves are called "addons". Compare the actual numeric versions.
+    version="$(for dir in "$root"/*; do
+        [ -d "$dir" ] || continue
+        # Before a user's first add-on install only the profile's config folder may exist.
+        [ "$mac" = 1 ] || [ -d "$dir/config" ] || [ -d "$dir/scripts/addons" ] || continue
+        printf '%s\n' "${dir##*/}"
+    done | awk '/^[0-9]+\.[0-9]+(\.[0-9]+)?$/' | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)"
     if [ "$had_nullglob" -eq 0 ]; then shopt -u nullglob; fi
-    if [ ${#group[@]} -eq 0 ]; then return 1; fi
-    printf '%s\n' "${group[@]}" | sort -V | tail -1
+    [ -n "$version" ] || return 1
+    printf '%s\n' "$root/$version/scripts/addons"
 }
 
 # 3D-Coat's own bundled Python, which the 3D-Coat side tests run on
@@ -140,10 +146,35 @@ find_coat_python() {
     local had_nullglob=0
     if shopt -q nullglob; then had_nullglob=1; fi
     shopt -s nullglob
-    local -a group=( "$HOME"/Documents/3DCoat*/python-*/python.exe "$HOME"/3DCoat*/python-*/bin/python3 "$HOME"/Documents/3DCoat*/python-*/bin/python3 )
+    local documents="${COATLINK_DOCS:-}" base
+    if [ -z "$documents" ] && [[ "$(uname -s)" != Darwin ]] && command -v powershell.exe >/dev/null 2>&1; then
+        documents="$(powershell.exe -NoProfile -NonInteractive -Command \
+            '[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); [Environment]::GetFolderPath("MyDocuments")' \
+            2>/dev/null | tr -d '\r' || true)"
+    fi
+    local -a group=()
+    local -a bases=("$documents")
+    if [[ "$(uname -s)" == Darwin ]]; then bases+=("$HOME"); fi
+    bases+=("$HOME/Documents")
+    local drive
+    for drive in "${OneDrive:-$HOME/OneDrive}" "${OneDriveCommercial:-}" "${OneDriveConsumer:-}"; do
+        if [ -n "$drive" ]; then bases+=("$drive/Documents" "$drive"); fi
+    done
+    for base in "${bases[@]}"; do
+        [ -n "$base" ] && [ -d "$base" ] || continue
+        group=( "$base"/3DCoat*/python-*/python.exe "$base"/3DCoat*/python-*/bin/python3
+                "$base"/3D-Coat*/python-*/python.exe "$base"/3D-Coat*/python-*/bin/python3 )
+        [ "${#group[@]}" -gt 0 ] && break
+    done
     if [ "$had_nullglob" -eq 0 ]; then shopt -u nullglob; fi
-    if [ ${#group[@]} -eq 0 ]; then return 1; fi
-    printf '%s\n' "${group[@]}" | sort -V | tail -1
+    if [ "${#group[@]}" -eq 0 ]; then return 1; fi
+    # Use numeric fields rather than GNU version sort, which isn't universal on macOS.
+    printf '%s\n' "${group[@]}" | awk -F/ '{
+        app=$(NF-2); py=$(NF-1);
+        if (py=="bin") {app=$(NF-3); py=$(NF-2)}
+        app=tolower(app); sub(/^3d-?coat-?/, "", app); sub(/^python-/, "", py);
+        split(py, v, "."); print app+0, v[1]+0, v[2]+0, v[3]+0, $0
+    }' | sort -k1,1n -k2,2n -k3,3n -k4,4n | tail -1 | cut -d' ' -f5-
 }
 
 # the 3D-Coat program folder (only used to drop the button icons beside its own)
