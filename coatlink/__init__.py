@@ -35,6 +35,40 @@ MODE_ITEMS = [
 ]
 
 
+# These controls are views of the saved flags. Older files and scripts can
+# still set the flags directly, including both overrides at once.
+DESTINATIONS = [
+    ("UPDATE", "Replace in place", "Update safe matches and keep uncertain returns as review copies", 0),
+    ("NEW", "New objects", "Add separate objects without changing existing meshes", 1),
+    ("CURSOR", "Import at cursor", "Centre new objects together at the 3D cursor", 2),
+]
+MATERIAL_MODES = [
+    ("SHADERS", "Shaders as materials", "Use 3D-Coat shader assignments when available", 0),
+    ("FILE", "File materials", "Keep imported materials without converting shaders", 1),
+    ("NONE", "Without materials", "Ignore incoming materials and shaders. Keep existing materials", 2),
+]
+
+
+def destination_index(p):
+    return 2 if p.import_at_cursor else 0 if p.replace_in_place else 1
+
+
+def set_destination(p, index):
+    p.import_at_cursor = index == 2
+    if index != 2:
+        p.replace_in_place = index == 0
+
+
+def material_index(p):
+    return 2 if p.strip_materials else 0 if p.shader_materials else 1
+
+
+def set_material_mode(p, index):
+    p.strip_materials = index == 2
+    if index != 2:
+        p.shader_materials = index == 0
+
+
 class CoatLinkPreferences(bpy.types.AddonPreferences):
     bl_idname = __package__
 
@@ -57,8 +91,8 @@ class CoatLinkPreferences(bpy.types.AddonPreferences):
     voxel_resolution: EnumProperty(
         name="Resolution",
         description="Approximate voxel count across the longest world dimension",
-        items=[("LOW", "Low", "32 voxels"), ("MEDIUM", "Medium", "64 voxels"),
-               ("HIGH", "High", "128 voxels")],
+        items=[("LOW", "Low (32)", "32 voxels across"), ("MEDIUM", "Medium (64)", "64 voxels across"),
+               ("HIGH", "High (128)", "128 voxels across")],
         default="MEDIUM",
     )
     # Older preferences encode automatic sizing as zero. Keep the RNA field
@@ -104,7 +138,7 @@ class CoatLinkPreferences(bpy.types.AddonPreferences):
         default=False,
     )
     auto_pull: BoolProperty(
-        name="Auto pull",
+        name="Auto receive",
         description="Watch the exchange folder and take a returned model automatically",
         default=True,
     )
@@ -167,6 +201,15 @@ class CoatLinkPreferences(bpy.types.AddonPreferences):
                     "shader preset itself; the look cannot be copied, a sculpt shader is "
                     "3D-Coat's own display shading",
         default=True,
+    )
+
+    destination: EnumProperty(
+        name="Destination", items=DESTINATIONS, get=destination_index, set=set_destination,
+        options={"SKIP_SAVE"},
+    )
+    material_mode: EnumProperty(
+        name="Materials", items=MATERIAL_MODES, get=material_index, set=set_material_mode,
+        options={"SKIP_SAVE"},
     )
 
     def draw(self, context):

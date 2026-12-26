@@ -405,6 +405,14 @@ def read_import_model(root):
     return model
 
 
+def queued_models():
+    """Panel and manual Import must agree on which Blender job comes next."""
+    for root in exchange_roots():
+        model = read_import_model(root)
+        if model:
+            yield root, model
+
+
 def consume_import(root, model, expected):
     """A newly arrived queue entry may reuse the very same model name."""
     if os.path.normcase(read_import_model(root)) != os.path.normcase(model):
@@ -1101,13 +1109,10 @@ def set_export_kind(value):
     return save_state({KIND_KEY: value})
 
 
-def reduction_note():
-    """What to say when a Send carried a reduction request (nothing when it did not).
-
-    The selected-node export applies the percentage itself, so unlike the dialog
-    route there is no other place the number can show up.
-    """
-    percent = reduction_percent()
+def reduction_note(percent=None):
+    """Report the requested percentage. The actual reduction is host-dependent."""
+    if percent is None:
+        percent = reduction_percent()
     return " (reduction requested %d%% (unverified))" % percent if percent > 0 else ""
 
 
@@ -1119,18 +1124,7 @@ def set_reduction_percent(value):
     return save_state({REDUCTION_KEY: value})
 
 
-def export_note():
-    """What the status line reports about the export settings ("" when nothing
-    is set, so a plain export looks exactly like before)."""
-    bits = []
-    percent = reduction_percent()
-    if percent > 0:
-        bits.append("reduction requested %d%% (unverified)" % percent)
-    return " (%s)" % ", ".join(bits) if bits else ""
-
-
-
-def capture_reduction():
+def capture_reduction(save=None):
     """Read the percentage 3D-Coat's export dialog is showing and remember it.
 
     Used the first time (and whenever the stored value is cleared): the user sets
@@ -1146,7 +1140,8 @@ def capture_reduction():
     percent = int(round(raw))
     if percent <= 0 or percent > 99:
         return "reduction read as %s - nothing stored" % raw
-    set_reduction_percent(percent)
+    if not (save or set_reduction_percent)(percent):
+        return "could not remember reduction %d%%" % percent
     return "remembered reduction %d%% from 3D-Coat" % percent
 
 
@@ -1205,7 +1200,9 @@ PANEL_LABELS = {
     "ReductionPercent": "Reduction percent",
     "CopyDetails": "Copy details",
     "CopyFullDetails": "Copy full details",
-    "RefreshStats": "Refresh statistics",
+    "RefreshStats": "Refresh status",
+    "ShowMore": "More options",
+    "ShowLess": "Fewer options",
     "Detect": "Detect",
     "OpenFolder": "Open folder",
     "StartBlender": "Start Blender",
@@ -1424,11 +1421,7 @@ def run_action(tool_id):
         action()
     except Exception as exc:
         panel.status = "%s failed: %s" % (label, exc)
-        log(panel.status)
-    try:
-        coat.ui.showInfoMessage(panel.status, 3000)
-    except Exception:
-        pass
+        panel._report(panel.status, "")
     return panel.status
 
 
@@ -1475,6 +1468,15 @@ def voxelize_via_tree(element, name):
     return False
 
 
+def _model_label(names):
+    """Show useful object names while keeping IDs and long lists in diagnostics."""
+    if names and len(names) <= 2:
+        label = ", ".join(names)
+        if len(label) <= 24 and not label.startswith("bridge_"):
+            return label
+    return "1 object" if len(names) == 1 else "%d objects" % len(names)
+
+
 def panel_text_rows(text, count):
     """Bound native label width/height without querying the host or the disk."""
     lines = textwrap.wrap(str(text), width=44) or [""]
@@ -1495,6 +1497,11 @@ class CoatLinkPanel(object):
     def __init__(self):
         self.status = "Ready"
         self.detail = ""
+        self._reported = None
+        self._brief = ""
+        self._expanded = False
+        self._failed_controls = None
+        self._queued = ""
         # native controls: "Name,[min,max]" is a number field bound to the
         # attribute, "Name,[#A|#B]" a droplist.  This is the layout syntax
         # 3D-Coat's own Autoexport example panel uses.
@@ -1509,31 +1516,14 @@ class CoatLinkPanel(object):
         self.ModeLabel = ""
         self._saved_controls = (self.ReductionPercent, self.ExportType, self.SendScope,
                                 self.ReplaceInPlace)
-        self.refresh_detail()
         self.refresh_stats()
 
     # ---- layout -----------------------------------------------------------
 
     def ui(self):
-        self.process()  # cached controls only; no scene access
-        items = []
-        # the two actions side by side, first, exactly like the Blender menu draws them
-        items.append("[1 1]")
-        items.append("SendToBlender")
-        items.append("PullFromBlender")
-        items.append("---")
-        # Same sections, same order, same words as the Blender menu: what goes out,
-        # what to do with what came back, the setup, the readout.  No descriptions
-        # under the controls - the labels say what they do.
-        items.append("#Export options")
-        # What goes out comes first: the kind decides what everything under it means.  A
-        # paint export has no range to offer - 3D-Coat's own dialog decides which paint
-        # objects it writes, and the panel cannot narrow that - so that row is not drawn
-        # there.  A control that cannot do anything is worse than one that is not there.
-        # The kind comes from the cached control, never from a state-file read: nothing
-        # inside ui() may touch the disk, because 3D-Coat redraws this panel whenever it
-        # pleases (the suite has a test that fails on any state read from a redraw).
-        items.append("ExportType,[%s]" % KIND_LABELS)
+        self.process()  # Cached controls only. Never poll the host or queue on redraw.
+        items = ["[1 1]", "SendToBlender", "PullFromBlender", "---", "#Export options",
+                 "ExportType,[%s]" % KIND_LABELS]
         painting = (0 <= int(self.ExportType) < len(KINDS)
                     and KINDS[int(self.ExportType)] == "paint")
         if not painting:
@@ -1541,43 +1531,42 @@ class CoatLinkPanel(object):
         items.append("ReductionPercent,[0,99]")
         if not painting and self.SendScope == 0:
             items.append("##Selected nodes and descendants")
-        items.append("##Geometry only")
-        items.append("---")
-        items.append("#Import options")
-        items.append("[1]")
-        items.append("ReplaceInPlace")
-        items.append("##Manual Import only")
-        items.append("SelectedToVoxel")
-        items.append("---")
-        items.append("#Setup")
-        items.append("[1 1]")
-        items.append("Detect")
-        items.append("OpenFolder")
-        items.append("[1 1]")
-        items.append("StartBlender")
-        items.append("RemoveLauncher")
-        items.append("[1]")
-        items.append("---")
-        # Everything about the objects themselves lives here, in Status, beside the
-        # last action: the size, the face-count snapshot, how much of the tree is
-        # still surface.  The queue row appears only while something is waiting.
-        items.append("#Status")
-        items.append("#" + self.SizeLabel)
-        items.extend(panel_text_rows(
-            getattr(self, "StatsLabel", "Snapshot unavailable"), 2))
-        if self.ModeLabel:
-            items.extend(panel_text_rows(self.ModeLabel, 1))
-        items.extend(panel_text_rows(self.status, 2))
-        items.append("RefreshStats")
-        items.append("[1 1]")
-        items.append("CopyDetails")
-        items.append("CopyFullDetails")
-        items.append("[1]")
-        items.append("##Full details include local paths")
+        if self._expanded:
+            items.append("##Geometry only")
+            if not self.ReductionPercent:
+                items.append("##0 uses 3D-Coat settings")
+
+        items.extend(["---", "#Import options", "[1 1]", "ReplaceInPlace", "SelectedToVoxel", "[1]"])
+        if self.ReplaceInPlace or self._expanded:
+            items.append("##Replace in place: manual Import only")
+        items.extend(["---", "#Setup", "[1 1]", "Detect", "ShowLess" if self._expanded else "ShowMore"])
+        if self._expanded:
+            items.extend(["[1 1]", "OpenFolder", "StartBlender", "[1]", "RemoveLauncher",
+                          "##" + REOPEN_HINT])
+        items.extend(["[1]", "---", "#Status"])
         if self.QueueLabel:
             items.extend(panel_text_rows(self.QueueLabel, 1))
-        items.append("##" + REOPEN_HINT)
+        if self._failed_controls:
+            items.extend(panel_text_rows("Settings not saved. Retry Export or Import.", 1))
+        items.extend(panel_text_rows(self._headline(), 2))
+        items.append("#" + self.SizeLabel)
+        items.extend(panel_text_rows(getattr(self, "StatsLabel", "Snapshot unavailable"), 1))
+        if self.ModeLabel:
+            items.extend(panel_text_rows(self.ModeLabel, 1))
+        items.extend(["[1 1]", "RefreshStats", "CopyDetails", "[1]"])
+        if self._expanded:
+            items.extend(["CopyFullDetails", "##Full details include local paths"])
         return items
+
+    def ShowMore(self):
+        self._expanded = True
+
+    def ShowLess(self):
+        self._expanded = False
+
+    def _headline(self):
+        # Keep full reports for the log and clipboard, including transfer IDs.
+        return self._brief if self.status == self._reported else self.status
 
     def CopyDetails(self):
         self._copy_details(False)
@@ -1594,7 +1583,7 @@ class CoatLinkPanel(object):
                        info.get("scene_units"), info.get("scene_scale"), info.get("swap_yz")),
                    "Reported: %s" % time.ctime(info.get("reported_at") or 0)]
         if full:
-            details.extend([self.detail, primary_root(), os.path.abspath(__file__)])
+            details.extend([self.detail, self._queued, primary_root(), os.path.abspath(__file__)])
         report = "\n".join(details) if full else receipts.safe_details(details)
         try:
             if sys.platform == "darwin":
@@ -1614,22 +1603,27 @@ class CoatLinkPanel(object):
             pass
 
     def process(self):
-        """No host queries or disk reads per frame. Persist actual edits only."""
+        """Persist each control edit once. Failed writes retry only on an explicit action."""
+        self._store_controls()
+        return False
+
+    def _store_controls(self, retry=False):
         self.ReductionPercent = max(0, min(99, int(self.ReductionPercent)))
-        current = (self.ReductionPercent, self.ExportType, self.SendScope,
-                   self.ReplaceInPlace)
+        current = (self.ReductionPercent, int(self.ExportType), int(self.SendScope),
+                   bool(self.ReplaceInPlace))
         if current == self._saved_controls:
+            self._failed_controls = None
+            return True
+        if current == self._failed_controls and not retry:
             return False
-        values = {REDUCTION_KEY: max(0, min(99, int(self.ReductionPercent))),
-                  'replace_linked': bool(self.ReplaceInPlace)}
-        kind = int(self.ExportType)
-        if 0 <= kind < len(KINDS):
-            values[KIND_KEY] = KINDS[kind]
-        scope = int(self.SendScope)
-        if 0 <= scope < len(SEND_SCOPES):
-            values[SEND_SCOPE_KEY] = SEND_SCOPES[scope]
-        if save_state(values):
+        percent, kind, scope, replace = current
+        if (0 <= kind < len(KINDS) and 0 <= scope < len(SEND_SCOPES)
+                and save_state({REDUCTION_KEY: percent, KIND_KEY: KINDS[kind],
+                                SEND_SCOPE_KEY: SEND_SCOPES[scope], "replace_linked": replace})):
             self._saved_controls = current
+            self._failed_controls = None
+            return True
+        self._failed_controls = current
         return False
 
     def _voxel_targets_under(self, roots):
@@ -1807,7 +1801,8 @@ class CoatLinkPanel(object):
         return ""
 
     def RefreshStats(self):
-        """Explicit user action only: never inspect live mesh during redraw."""
+        """Refresh the cached queue and scene snapshot without importing."""
+        self._refresh_queue()
         self.SizeLabel = size_line()
         self.ModeLabel = self.mode_summary()
         try:
@@ -1843,24 +1838,34 @@ class CoatLinkPanel(object):
             return ""
         return "%d of %d visible objects in surface mode" % (surface, counted)
 
+    def _refresh_queue(self):
+        queued = next((model for _, model in queued_models()), "")
+        self.QueueLabel = ""
+        if queued:
+            if not os.path.isfile(queued):
+                self.QueueLabel = "Waiting for model from Blender"
+            elif receipts.parse_model(queued)[0] or len(os.path.basename(queued)) > 22:
+                self.QueueLabel = "Model from Blender · Press Import"
+            else:
+                self.QueueLabel = "%s · Press Import" % os.path.basename(queued)
+        self._queued = queued
+
     def refresh_detail(self):
         root = primary_root()
+        self._refresh_queue()
         if not root:
             self.detail = "exchange folder not found - press Detect"
-            self.QueueLabel = ""
             return
-        queued = read_import_model(root)
-        parts = ["Folder: " + os.path.basename(root)]
-        parts.append("waiting: " + os.path.basename(queued) if queued else "waiting: nothing")
-        self.detail = " | ".join(parts)
-        # Empty while nothing waits: the panel draws a queue row only when there is a
-        # queue, so an idle panel says nothing rather than saying "nothing".
-        self.QueueLabel = ("Queue: %s waiting - press Import" % os.path.basename(queued)
-                           if queued else "")
+        self.detail = "Folder: %s | waiting: %s" % (
+            os.path.basename(root), os.path.basename(self._queued) or "nothing")
+
     # ---- actions ----------------------------------------------------------
 
     def SendToBlender(self):
         """Each click owns a fresh file. A failed export leaves the mailbox alone."""
+        if not self._store_controls(retry=True):
+            self._report("Export paused: settings not saved", "Check the settings folder and retry")
+            return
         root = primary_root()
         if not root:
             self._report("exchange folder not found - press Detect", "")
@@ -1869,8 +1874,8 @@ class CoatLinkPanel(object):
             coat_settings_info()
             folder = ensure_folder(root)
             path = receipts.model(folder, "return", receipts.identifier())
-            sculpt = export_kind() == "sculpt"
-            if sculpt and send_scope() == "selected":
+            sculpt = KINDS[int(self.ExportType)] == "sculpt"
+            if sculpt and SEND_SCOPES[int(self.SendScope)] == "selected":
                 return self._export_selected(root, path)
             if scoped_export is None:
                 raise RuntimeError("Reinstall the export helper")
@@ -1885,8 +1890,10 @@ class CoatLinkPanel(object):
             shaders = write_shader_map(root, names, path) if sculpt else {}
             write_signal(root, path, names, shaders, sculpt=sculpt)
             scope = "visible objects" if sculpt else "paint geometry"
+            reduction = reduction_note(self.ReductionPercent)
             self._report("Exported %s (%s, %d faces)%s" % (
-                os.path.basename(path), scope, faces, export_note()), "via %s | %s" % (method, folder))
+                os.path.basename(path), scope, faces, reduction), "via %s | %s" % (method, folder),
+                "Exported %s · %d faces%s" % (scope, faces, reduction))
         except Exception as exc:
             self._report("Export failed: %s" % exc, "Earlier returns retained")
 
@@ -1894,7 +1901,7 @@ class CoatLinkPanel(object):
         if scoped_export is None:
             raise RuntimeError("Reinstall the export helper")
         try:
-            names, faces, chosen = scoped_export.export_subtree(coat, path, reduction_percent())
+            names, faces, chosen = scoped_export.export_subtree(coat, path, self.ReductionPercent)
         except Exception as exc:
             self._report("Nothing sent: %s" % exc, "select a node in the Sculpt Tree")
             return
@@ -1904,17 +1911,21 @@ class CoatLinkPanel(object):
         collapsed = ""
         if chosen > 1 and len(names) <= 1:
             collapsed = " - 3D-Coat merged the %d selected nodes into one object" % chosen
+        reduction = reduction_note(self.ReductionPercent)
         self._report("Exported %s: %s (%s)%s%s"
-                     % (os.path.basename(path), ", ".join(names), what, reduction_note(), collapsed),
-                     "%d faces | folder: %s" % (faces, app_folder(root)))
+                     % (os.path.basename(path), ", ".join(names), what, reduction, collapsed),
+                     "%d faces | folder: %s" % (faces, app_folder(root)),
+                     "Exported %s · %d faces%s" % (
+                         _model_label(names), faces,
+                         " · %d nodes merged" % chosen if collapsed else reduction))
 
     def PullFromBlender(self):
         """Only import an explicit Blender job. Do not fall back to our own return."""
+        if not self._store_controls(retry=True):
+            self._report("Import paused: settings not saved", "Check the settings folder and retry")
+            return
         coat_settings_info()
-        for root in exchange_roots():
-            model = read_import_model(root)
-            if not model:
-                continue
+        for root, model in queued_models():
             if not os.path.isfile(model):
                 self._report("Waiting for model", os.path.basename(model))
                 return
@@ -1924,7 +1935,8 @@ class CoatLinkPanel(object):
             except Exception as exc:
                 self._report("Import failed: %s" % exc, "Queue retained for retry")
             return
-        self._report("Nothing to pull", "send a model from Blender first")
+        self._report("Nothing to pull", "send a model from Blender first",
+                     "No new model. Export from Blender first.")
 
     def _confirm_import(self, model, version, names, elements):
         try:
@@ -1987,8 +1999,13 @@ class CoatLinkPanel(object):
         consumed = consume_import(root, model, queue)
         note = "%s | unparented %d object(s)" % (
             "queue file consumed" if consumed else "queue file left alone", len(moved))
+        brief = "Imported " + _model_label(names)
+        if self.ReplaceInPlace:
+            replaced = sum(line.endswith(" replaced linked object") for line in details)
+            brief += " · %d replaced, %d separate" % (replaced, len(names) - replaced)
+        self.refresh_stats()
         self._report("Imported %s from %s" % (", ".join(names), os.path.basename(model)),
-                     " | ".join([note] + details))
+                     " | ".join([note] + details), brief)
 
     def OpenPanel(self):
         """Open the panel: 3D-Coat's own dialog, nothing Qt."""
@@ -2011,7 +2028,6 @@ class CoatLinkPanel(object):
             self._report("no exchange folder found", "start 3D-Coat once so it creates it")
             return
         folder = ensure_folder(root)
-        self.refresh_detail()
         self._report("%s | %s x%s | menu %s" % (
             APP_FOLDER, info.get("scene_units") or "unknown units", info.get("scene_scale"),
             "confirmed" if info.get("menu") else "unconfirmed"), folder)
@@ -2065,6 +2081,10 @@ class CoatLinkPanel(object):
 
     # ---- internals --------------------------------------------------------
 
+    def _remember_reduction(self, value):
+        self.ReductionPercent = value
+        return self._store_controls()
+
     def _export_via_applink(self, path):
         """Let 3D-Coat's own AppLink target do the export: it writes the model
         and its own export.txt, which is exactly what Blender waits for."""
@@ -2081,14 +2101,14 @@ class CoatLinkPanel(object):
             # 3D-Coat's own decimation slider and OK is pressed without the user
             # ever seeing it - the first time around (nothing stored) we read the
             # value the dialog is showing and remember it instead.
-            applied[0] = " | ".join(
-                part for part in (apply_reduction() if reduction_percent() > 0 else capture_reduction(),
-                                  apply_textures()) if part)
+            note = (apply_reduction(self.ReductionPercent) if self.ReductionPercent
+                    else capture_reduction(self._remember_reduction))
+            applied[0] = " | ".join(part for part in (note, apply_textures()) if part)
             coat.ui.cmd("$DialogButton#1")
 
         try:
-            if reduction_percent() > 0:
-                apply_reduction()  # covers the skip-dialog path too
+            if self.ReductionPercent:
+                apply_reduction(self.ReductionPercent)  # covers the skip-dialog path too
             apply_textures()
             coat.ui.setFileForFileDialog(path)
             coat.ui.cmd(target, _confirm)
@@ -2106,7 +2126,7 @@ class CoatLinkPanel(object):
             return False
         before = file_stamp(path)
         try:
-            notes = [part for part in (apply_reduction(), apply_textures()) if part]
+            notes = [part for part in (apply_reduction(self.ReductionPercent), apply_textures()) if part]
             if notes:
                 log("export settings: %s" % " | ".join(notes))
             CMD.ExportObjectsAndTextures(path)
@@ -2123,20 +2143,17 @@ class CoatLinkPanel(object):
             return False
         return True
 
-    def _report(self, status, detail):
+    def _report(self, status, detail, brief=""):
         log(status + (" | " + detail if detail else ""))
-        self.status = status
+        self.status = self._reported = status
         self.detail = detail
+        self._brief = brief or status
         try:
-            # the queue readout is disk I/O, so only an explicit action refreshes it
-            root = primary_root()
-            queued = read_import_model(root) if root else ""
-            self.QueueLabel = ("Queue: %s waiting - press Import" % os.path.basename(queued)
-                               if queued else "Queue: nothing waiting from Blender")
+            self._refresh_queue()
         except Exception:
-            pass
+            self.QueueLabel = "Queue unavailable · Refresh status"
         try:
-            coat.ui.showInfoMessage(status, 2500)
+            coat.ui.showInfoMessage(self._brief, 2500)
         except Exception:
             pass
 

@@ -53,8 +53,10 @@ def joined_obj(*paths):
 
 def send_back(*sent):
     coat.direct_export = lambda path: Path(path).write_text(joined_obj(*sent), encoding="utf-8")
-    assert peer.set_send_scope("scene")
+    # Match an actual user choice in the already open panel.
+    panel.SendScope = peer.SEND_SCOPES.index("scene")
     panel.SendToBlender()
+    assert peer.send_scope() == "scene" and "visible objects" in panel.status
     assert f.signal.exists(), panel.status
     return Path(f.signal.read_text("utf-8").strip())
 

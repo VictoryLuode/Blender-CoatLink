@@ -164,6 +164,7 @@ def main():
 
     # ---- the menu itself: the two actions, then the sections and their settings ----
     drawn = []
+    expanded = []
     boxed_labels = []
     sections = []          # (id, default_closed) in the order the panel draws them
     section_items = {}     # id -> every item drawn inside that section, header first
@@ -215,6 +216,9 @@ def main():
 
         def prop(self, owner, name, **kwargs):
             self._record(("prop", name, kwargs.get("text")))
+            if kwargs.get("expand"):
+                # An explicit empty text hides every item label in Blender.
+                expanded.append((name, kwargs.get("text")))
 
         def operator(self, idname, **kwargs):
             self._record(("operator", idname, kwargs.get("text")))
@@ -236,7 +240,7 @@ def main():
 
     def draw_menu():
         """Draw once, from a clean recorder."""
-        del drawn[:], sections[:]
+        del drawn[:], sections[:], expanded[:]
         section_items.clear()
         del boxed_labels[:]
         coat_ui.COATLINK_PT_menu.draw(_MenuSelf(), bpy.context)
@@ -254,15 +258,62 @@ def main():
           [item[1] for item in drawn if item[0] == "panel"]
           == ["coatlink_send_options", "coatlink_return", "coatlink_setup", "coatlink_status"],
           sections)
-    check("only Setup starts folded - folding is for the long tail",
-          [item[1] for item in drawn if item[0] == "panel" and item[2]] == ["coatlink_setup"],
+    check("only the common export controls start open",
+          [item[1] for item in drawn if item[0] == "panel" and not item[2]] == ["coatlink_send_options"],
           sections)
-    check("a folded section draws nothing at all",
-          ("prop", "axis_mode", "Axis") not in drawn, drawn[-8:])
-    check("and the readout is never what gets folded away",
-          ("operator", "coatlink.copy_details", "Copy details") in drawn, drawn[-6:])
+    check("a folded section keeps its summary and hides its advanced controls",
+          ("prop", "axis_mode", "Axis") not in drawn
+          and ("label", "Auto receive · Replace in place") in drawn
+          and any(i[0] == "label" and i[1].strip() == "Ready" for i in drawn)
+          and ("operator", "coatlink.copy_details", "Copy full details") not in drawn, drawn[-8:])
+    check("the first run offers Detect without opening Setup",
+          ("operator", "coatlink.detect", "Detect") in drawn, drawn)
+    check("one click changes export range without sending",
+          expanded == [("scope", None)] and ("operator", "coatlink.visible", "Use visible objects") not in drawn)
+    check("the first screen only shows the four everyday export settings",
+          [item[1] for item in drawn if item[0] == "prop"] == ["scope", "mode", "send_origin", "remesh"])
+    check("the preview still includes the count, size, topology and missing units",
+          ("label", "1 mesh") in drawn and any(i[0] == "label" and i[1].endswith(" cm") for i in drawn)
+          and any(i[0] == "label" and "Keep topology" in i[1] and "Units unconfirmed" in i[1] for i in drawn))
+    prefs.auto_pull = False
+    prefs.import_at_cursor = True
+    prefs.strip_materials = True
+    draw_menu()
+    check("old conflicting flags still give cursor and stripping precedence",
+          prefs.destination == "CURSOR" and prefs.material_mode == "NONE"
+          and ("label", "Manual · Import at cursor") in drawn)
+    for mode, cursor, replace in (("NEW", False, False), ("CURSOR", True, False), ("UPDATE", False, True)):
+        prefs.destination = mode
+        check("destination roundtrips through saved flags: " + mode,
+              prefs.destination == mode and prefs.import_at_cursor == cursor and prefs.replace_in_place == replace)
+    for mode, strip, shaders in (("FILE", False, False), ("NONE", True, False), ("SHADERS", False, True)):
+        prefs.material_mode = mode
+        check("material policy roundtrips through saved flags: " + mode,
+              prefs.material_mode == mode and prefs.strip_materials == strip and prefs.shader_materials == shaders)
+    prefs.auto_pull = True
+    prefs.remesh = True
+    draw_menu()
+    check("Auto only draws Resolution and Adaptivity",
+          ("prop", "voxel_resolution", "Detail") in drawn
+          and ("prop", "manual_voxel_size", "Voxel size") not in drawn
+          and ("prop", "remesh_adaptivity", "Adaptivity") in drawn)
+    prefs.auto_voxel_size = False
+    draw_menu()
+    check("manual remesh only draws Voxel size and Adaptivity",
+          ("prop", "voxel_resolution", "Detail") not in drawn
+          and ("prop", "manual_voxel_size", "Voxel size") in drawn
+          and ("prop", "remesh_adaptivity", "Adaptivity") in drawn)
+    prefs.mode = "uv"
+    draw_menu()
+    check("non-sculpt modes hide the remesh controls without changing the preference",
+          prefs.remesh and [i[1] for i in drawn if i[0] == "prop"] == ["scope", "mode", "send_origin"])
+    prefs.mode, prefs.auto_voxel_size, prefs.remesh = "vox", True, False
+    bridge._set_message("Import failed: retry after checking the exchange folder")
+    draw_menu()
+    check("folded diagnostics cannot hide an error",
+          any(i[0] == "label" and i[1].startswith("Import failed") for i in drawn))
+    bridge._set_message("Ready")
 
-    # then with every section unfolded, which is what the rest of these checks read
     unfolded[0] = True
     draw_menu()
     check("unfolded, Setup holds its settings again",
@@ -270,32 +321,16 @@ def main():
           == ["axis_mode", "coat_scale", "match_scale", "apply_modifiers", "skip_dialogs"],
           section_items["coatlink_setup"])
     check("the send options sit inside their own section, scope first",
-          section_items["coatlink_send_options"][:3]
-          == [("label", "Export options"), ("prop", "scope", "Export range"), ("prop", "mode", "Import as")],
-          section_items["coatlink_send_options"][:4])
-    check("the Import options section holds exactly the switches a return follows",
+          [item[1] for item in section_items["coatlink_send_options"] if item[0] == "prop"]
+          == ["scope", "mode", "send_origin", "remesh"], section_items["coatlink_send_options"])
+    check("the import controls present one choice per decision",
           [item[1] for item in section_items["coatlink_return"] if item[0] == "prop"]
-          == ["auto_pull", "strip_materials", "replace_in_place", "shader_materials", "import_at_cursor"],
-          section_items["coatlink_return"])
-    check("under it the scope, then the import mode",
-          drawn.index(("prop", "scope", "Export range")) < drawn.index(("prop", "mode", "Import as")),
-          drawn[:8])
-    check("and both sit right under that heading",
-          drawn.index(("label", "Export options"))
-          < drawn.index(("prop", "scope", "Export range"))
-          < drawn.index(("prop", "mode", "Import as")), drawn[:8])
-    check("then the two actions, named like the 3D-Coat panel's",
-          ("operator", "coatlink.send", "Export") in drawn
-          and ("operator", "coatlink.pull", "Import") in drawn, drawn[:4])
+          == ["auto_pull", "destination", "material_mode"]
+          and expanded == [("scope", None), ("destination", None)], section_items["coatlink_return"])
     check("Send to origin sits with the other send options",
           drawn.index(("prop", "mode", "Import as"))
           < drawn.index(("prop", "send_origin", "Send to origin"))
           < drawn.index(("label", "Import options")), drawn[:10])
-    check("Replace in place and Shaders as materials sit in the Import options section",
-          drawn.index(("label", "Import options"))
-          < drawn.index(("prop", "replace_in_place", "Replace in place"))
-          < drawn.index(("prop", "shader_materials", "Shaders as materials"))
-          < drawn.index(("label", "Setup")), drawn[:28])
 
     folded = [item[1] for item in drawn if item[0] == "prop" and item[1] == "show_advanced"]
     check("no checkbox hides content: folding is a section, never a switch",
@@ -304,7 +339,7 @@ def main():
     for header in ("Export options", "Import options", "Setup"):
         check("the menu has a '%s' heading" % header, header in labels, labels)
     check("the headings come before what they head",
-          drawn.index(("label", "Export options")) < drawn.index(("prop", "scope", "Export range"))
+          drawn.index(("label", "Export options")) < drawn.index(("prop", "scope", None))
           < drawn.index(("prop", "mode", "Import as"))
           < drawn.index(("label", "Import options"))
           < drawn.index(("label", "Setup"))
@@ -320,11 +355,9 @@ def main():
           [item for item in drawn if item[0] == "panel"])
     check("remesh parameters use native fields without an outer box",
           ("box", None) not in drawn)
-    check("voxel size and adaptivity follow the remesh switch",
-          drawn.index(("prop", "remesh", "Remesh on send"))
-          < drawn.index(("prop", "auto_voxel_size", "Auto"))
-          < drawn.index(("prop", "manual_voxel_size", "Voxel size"))
-          < drawn.index(("prop", "remesh_adaptivity", "Adaptivity")))
+    check("diagnostics include a privacy warning for full details",
+          ("operator", "coatlink.copy_details", "Copy full details") in drawn
+          and ("label", "Full details include local paths") in drawn)
     check("Status is a section like the others, with the readout under it",
           drawn.index(("label", "Status")) < drawn.index(("operator", "coatlink.copy_details", "Copy details")),
           drawn[-6:])

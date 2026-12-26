@@ -111,17 +111,20 @@ def main():
           sorted(sent_nodes) == ["Hull", "Turret"], sent_nodes)
 
     # ---- a reduction percentage means the same thing to 3D-Coat --------------
-    bridge.set_reduction_percent(40)
+    panel.ReductionPercent = 40
+    panel.process()
+    bridge.set_reduction_percent(80)  # simulate another panel changing the saved value
     panel.SendToBlender()
     second = coat.meshes[-1]
-    check("a stored percentage goes to 3D-Coat's reduced extraction",
+    check("the displayed percentage goes to 3D-Coat's reduced extraction",
           second.calls == [("fromReducedVolume", 40.0, True, False)], second.calls)
     check("the status still reports the reduction",
           "reduction requested 40%" in panel.status, panel.status)
 
     # ---- nothing selected: refuse, and never send the whole scene ------------
     os.remove(bridge.signal_path(root))
-    bridge.set_reduction_percent(0)
+    panel.ReductionPercent = 0
+    panel.process()
     coat.current_element = None           # nothing selected in the tree
     cmd.calls[:] = []
     meshes_before = len(coat.meshes)
@@ -156,7 +159,12 @@ def main():
           not os.path.isfile(bridge.signal_path(root)), panel.status)
 
     # ---- the whole-scene route is still available, explicitly ---------------
+    # Another panel changing the saved setting must not broaden this selection.
     bridge.set_send_scope("scene")
+    panel.SendToBlender()
+    check("selected export is not broadened by a stale saved scope",
+          not os.path.isfile(bridge.signal_path(root)) and "Nothing sent" in panel.status, panel.status)
+    panel.SendScope = bridge.SEND_SCOPES.index("scene")
     def visible_export(path):
         with open(path, "w", encoding="utf-8") as stream:
             stream.write("g Body\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")

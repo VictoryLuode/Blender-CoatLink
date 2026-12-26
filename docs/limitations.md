@@ -73,7 +73,7 @@ so.  The short version is on the [README](../README.md).
   object.  So does saving the file under another name between the send and the return.
   Sculpting normally changes the topology, so a sculpted model normally comes back as a
   separate object.
-* **`Apply return to active…` replaces the whole mesh**, so UVs and attributes come from the
+* **`Apply to …` replaces the whole mesh**, so UVs and attributes come from the
   return.  It refuses targets with modifiers, weights or shape keys.  One previous mesh is
   kept per object, and saved with the file.
 * **`Force re-read` only knows the current Blender session.**  Opening another file or
@@ -82,11 +82,10 @@ so.  The short version is on the [README](../README.md).
   them automatically.
 * **Both halves have to be the same version.**  A return from a 0.2.1 panel carries no source
   record and is always imported as a new object.
-* **Import at cursor** imports new objects even when `Replace in place` is on.
-  The combined world-space bounding-box centre is placed at the 3D cursor;
-  object origins are not changed and relative positions are preserved. Only
-  cursor position is used, not its rotation. Like replacement-off imports,
-  in-place updates and sent-offset restoration do not apply.
+* **Import at cursor** is a separate destination for new objects.
+  CoatLink centres the group's world-space bounding box on the 3D cursor and
+  preserves the objects' relative positions and origins. It ignores cursor rotation.
+  Both **New objects** and **Import at cursor** skip updates and sent-offset restoration.
 * **3D-Coat replacement is manual-only.**  `Replace in place` on that side defaults off and
   acts on the panel's `Import`.  It replaces an object only when both imports carry the same
   source record, exactly one registered object matches, and that object has no children.

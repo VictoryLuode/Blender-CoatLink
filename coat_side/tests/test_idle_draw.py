@@ -89,7 +89,11 @@ def main():
     # the constructor legitimately refreshes the queue once; redraws may not
     disk_calls[:] = []
 
-    for _ in range(500):
+    for frame in range(500):
+        if frame == 100:
+            panel.ShowMore()
+        if frame == 400:
+            panel.ShowLess()
         panel.ui()
         panel.process()
 

@@ -2,11 +2,13 @@
 """A real Blender process with isolated Exchange, including save/reopen boundaries."""
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bridge_fixture as f
 from bridge_fixture import bpy, ctx, bridge, geometry, p
+from coatlink import ui, watcher
 
 
 def world(obj):
@@ -101,6 +103,8 @@ for case in ("unlink-before", "unlink-after", "replace-off", "edited", "transfor
     assert obj.data == previous and equal(world(obj), old), case
     copies = added(prior)
     assert len(copies) == 1 and geometry.read(copies[0], geometry.RESULT), (case, bridge.STATE["result"])
+    expected = obj if case in ("edited", "transform", "uv-edit") else None
+    assert geometry.review_target(ctx, copies[0]) == expected, case
     if case == "constrained":
         assert equal(world(copies[0]), old), (world(copies[0]), old)
     if case == "evaluated":
@@ -163,13 +167,65 @@ assert bpy.ops.coatlink.restore() == {"FINISHED"} and obj.data == updated
 f.give_back(f.send(), change=lambda _: f.tri("Part"))
 assert obj.data == updated and bridge.STATE["review"]
 copy = bpy.data.objects[bridge.STATE["review"][0]]
+obj.name = "Renamed after return"
+fake = f.cube("Part")
+f.select(fake)
+assert bpy.ops.coatlink.review() == {"FINISHED"}
+assert geometry.review_pair(ctx) == (obj, copy) and fake not in ctx.selected_objects
+assert obj.data == updated and bridge.STATE["review"]
+# The suggested pair is only a selection. Reusing an ID revokes the suggestion.
+duplicate = obj.copy()
+duplicate.data = obj.data.copy()
+ctx.scene.collection.objects.link(duplicate)
+ctx.view_layer.update()
+assert geometry.review_target(ctx, copy) is None
+bpy.data.objects.remove(duplicate, do_unlink=True)
 f.select(copy, obj)
 assert geometry.review_pair(ctx) == (obj, copy)
+# A target that changed between opening the confirmation and clicking Replace
+# must not be substituted silently.
+dialog = SimpleNamespace(_confirmed_pair=ui._pair_key((obj, copy)), report=lambda *_: None)
+f.select(copy, fake)
+assert ui.COATLINK_OT_apply_review.execute(dialog, ctx) == {"CANCELLED"}
+assert not geometry.backup_available(fake) and bridge.STATE["review"]
+f.select(copy, obj)
 assert bpy.ops.coatlink.apply_review() == {"FINISHED"}
 assert len(obj.data.vertices) == 3 and equal(world(obj), world(copy))
+assert list(ctx.selected_objects) == [obj] and geometry.review_pair(ctx) is None
 assert not bridge.STATE["review"]
 assert bpy.ops.coatlink.restore() == {"FINISHED"} and obj.data == updated
-print("PASS explicit apply, reversible backup and restore")
+print("PASS verified review selection, explicit apply, reversible backup and restore")
+
+f.reset()
+first, second = f.cube("Left"), f.cube("Right")
+f.select(first, second)
+sent = f.send()
+first.location.x += 2
+second.location.x -= 2
+f.give_back(sent)
+copies = bridge.review_copies(ctx.visible_objects)
+assert len(copies) == 2 and bridge.STATE["summary"] == "2 to review"
+f.select(*copies)
+assert bpy.ops.coatlink.keep(expected=ui._review_ids(copies[:1])) == {"CANCELLED"}
+assert len(bridge.review_copies(ctx.visible_objects)) == 2, "stale Keep must not dismiss new arrivals"
+assert geometry.review_pair(ctx) is None, "a pending copy must not overwrite another pending copy"
+f.select(copies[0])
+assert bpy.ops.coatlink.review() == {"FINISHED"}
+assert geometry.review_pair(ctx)[1] == copies[0]
+assert bpy.ops.coatlink.keep() == {"FINISHED"}
+assert bridge.review_copies(ctx.visible_objects) == [copies[1]]
+assert list(ctx.selected_objects) == [copies[0]] and ctx.active_object == copies[0]
+assert not geometry.review_target(ctx, copies[0])
+target = geometry.review_target(ctx, copies[1])
+assert target in (first, second)
+f.select(target)
+f.send()
+assert geometry.review_target(ctx, copies[1]) is None, "a later batch must cancel the suggestion"
+copies[1].hide_set(True)
+ctx.view_layer.update()
+assert bpy.ops.coatlink.keep() == {"CANCELLED"}
+assert geometry.read(copies[1], geometry.RESULT)["review"]
+print("PASS selected review, batch changes and hidden copies")
 
 # Fail the second update after the first has been exchanged.
 f.reset()
@@ -226,6 +282,14 @@ bpy.ops.wm.open_mainfile(filepath=file_b)
 assert bridge.STATE["review"] == prior_review
 copy = bpy.data.objects[prior_review[0]]
 copy.name = "Renamed review"
+watcher.stop()
+watcher.start()
+with patch.object(bridge, "advance_queue"), patch.object(bridge, "pull"), \
+        patch.object(bridge, "refresh_reviews", wraps=bridge.refresh_reviews) as refresh:
+    watcher.poll(force=True)
+    watcher.poll(force=True)
+    assert refresh.call_count == 1
+    assert bridge.STATE["review"] == [copy.name]
 assert bpy.ops.coatlink.review() == {"FINISHED"} and bpy.context.active_object == copy
 assert bpy.ops.coatlink.keep() == {"FINISHED"} and not bridge.STATE["review"]
 assert copy.name in bpy.context.scene.objects

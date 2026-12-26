@@ -317,29 +317,32 @@ def replay(context):
     return message
 
 
+def short_name(name, limit=24):
+    """Keep suffixes visible so numbered duplicates are distinguishable."""
+    return name if len(name) <= limit else name[:limit - 6] + "…" + name[-5:]
+
+
 def preview(context, p, objects):
+    """A size reference and the effects of this export, using only cached units."""
     if not objects:
-        return ["No mesh selected" if p.scope != "scene" else "No visible mesh"]
+        return ["Select a mesh or choose Visible objects" if p.scope != "scene" else "No visible mesh"]
     active = context.view_layer.objects.active
     obj = active if active in objects else objects[0]
     cm = getattr(context.scene.unit_settings, "scale_length", 1) * 100.0
-    count = "1 mesh" if len(objects) == 1 else "%d meshes" % len(objects)
-    lines = ["%s | %s" % (count, "visible" if p.scope == "scene" else "selected"),
-             "%s: %.4g × %.4g × %.4g cm" % (obj.name[:18], *(value * cm for value in obj.dimensions))]
+    name = short_name(obj.name, 18)
+    lines = ["%s: %.4g × %.4g × %.4g cm" % (name, *(value * cm for value in obj.dimensions))]
     info = STATE.get("coat") or {}
     if p.coat_scale:
-        lines.append("Export x%g (manual)" % p.coat_scale)
-    elif info.get("scene_units"):
-        value, _ = transfer_scale(context, info=info)
-        lines.append("Export x%g (%s)" % (value, info["scene_units"]))
+        scale = "×%g (manual)" % p.coat_scale
+    elif units_factor(info)[0] is not None:
+        scale = "×%g (%s)" % (transfer_scale(context, info=info)[0], info["scene_units"])
     else:
-        lines.append("Units unconfirmed | press Detect")
+        scale = "Units unconfirmed"
     if geometry.remeshing(p):
-        size = geometry.size_hint(obj, p)
-        lines.append("Remesh | voxel ~%.5g BU (%s)" % (
-            size, str(geometry.RESOLUTION[p.voxel_resolution]) + " across" if p.auto_voxel_size else "manual"))
+        hint = "Voxel ~%.5g BU" % geometry.size_hint(obj, p)
     else:
-        lines.append("Evaluated mesh" if p.apply_modifiers else "Keep topology")
+        hint = "Apply modifiers" if p.apply_modifiers else "Keep topology"
+    lines.append("%s   ·   %s" % (hint, scale))
     return lines
 
 
@@ -516,9 +519,14 @@ def send(context):
         published = ""
     STATE["queued"] = published != path
     where = ["x%s (%s)" % (_trim(scale), source)]
-    if not p.coat_scale and not units.get("scene_units"):
+    unknown = not p.coat_scale and units_factor(units)[0] is None
+    try:
+        stale = bool(units) and time.time() - float(units.get("reported_at") or 0) > 3600
+    except (ValueError, TypeError, OverflowError):
+        stale = True
+    if unknown:
         where.append("units unknown - open CoatLink in 3D-Coat")
-    elif units and time.time() - (units.get("reported_at") or 0) > 3600:
+    elif stale:
         where.append("unit report may be stale - press Detect")
     if swap is not None:
         where.append("swap Y/Z" if swap else "Y up")
@@ -531,6 +539,14 @@ def send(context):
     if not STATE["queued"]:
         note += " - waiting for 3D-Coat"
     _set_message(note)
+    # Keep the complete transfer record for diagnostics, including the active
+    # object, while the menu gives priority to actionable warnings.
+    brief = "Queued behind another job" if STATE["queued"] else "Sent · Waiting for 3D-Coat"
+    if unknown:
+        brief += ". Open CoatLink in 3D-Coat to check units."
+    elif stale:
+        brief += ". Unit report may be stale. Press Detect."
+    STATE["panel_message"] = brief
     _log("sent %s: %s" % (os.path.basename(path), note))
     if dropped:
         STATE["log"].append("dropped unsupported options: %s" % ", ".join(dropped))
@@ -811,27 +827,28 @@ def _pull_once(context, force, background, expected_job):
     return messages
 
 
-def visible_meshes(context):
-    return [obj for obj in context.scene.objects
-            if obj.type == "MESH" and obj.visible_get()]
+def export_meshes(context, whole_scene):
+    """Preview, button availability and export must agree, including local views."""
+    objects = context.visible_objects if whole_scene else context.selected_objects
+    return [obj for obj in objects if obj.type == "MESH"]
 
 
 def _send_objects(context, whole_scene=False):
     """The selected range never expands implicitly."""
-    if whole_scene:
-        visible = visible_meshes(context)
-        if not visible:
+    objects = export_meshes(context, whole_scene)
+    if not objects:
+        if whole_scene:
             raise RuntimeError("no visible mesh object in the scene")
-        return visible, "visible objects"
-    selected = [obj for obj in context.selected_objects if obj.type == "MESH"]
-    if selected:
-        return selected, "selection"
-    raise RuntimeError("Select a mesh or choose Visible objects")
+        raise RuntimeError("Select a mesh or choose Visible objects")
+    return objects, "visible objects" if whole_scene else "selection"
 
 
 def _summarize(counts):
     STATE["counts"] = counts
-    STATE["summary"] = "%d updated, %d new, %d to review" % counts
+    updated, created, pending = counts
+    # Review copies are a subset of the new meshes.
+    parts = ((updated, "updated"), (created - pending, "new"), (pending, "to review"))
+    STATE["summary"] = " · ".join("%d %s" % (n, label) for n, label in parts if n)
 
 
 def _import_and_link(context, path, snapshot=None, replay=False):
@@ -942,7 +959,7 @@ def _import_and_link(context, path, snapshot=None, replay=False):
             obj[LINK_KEY] = path
             obj[SOURCE_KEY] = alias
             obj[geometry.RESULT] = json.dumps({"reason": reason, "alias": alias, "review": replace,
-                                               "owner": owner.get("id", ""),
+                                               "matched": target is not None, "owner": owner.get("id", ""),
                                                "batch": owner.get("batch", "")})
             placements.append((obj, alias))
             notes.append("%s: new, %d vertices (%s)" % (obj.name, len(obj.data.vertices), reason))

@@ -265,6 +265,15 @@ def label_export(path, copies, job):
         receipts.discard(temporary)
 
 
+def _current_target(context, obj, record):
+    scene = context.scene
+    return (record.get("project") == scene.get(PROJECT) and record.get("scene") == scene.get(SCENE)
+            and record.get("document") == document() and context.view_layer.objects.get(obj.name) == obj
+            and not any(other != scene and other.get(SCENE) == record.get("scene")
+                        for other in bpy.data.scenes)
+            and (record.get("epoch") != EPOCH or record.get("runtime") == session_id(obj)))
+
+
 def candidate(context, target_index, owner):
     if not owner:
         return None, {}, "unverified source"
@@ -272,11 +281,7 @@ def candidate(context, target_index, owner):
     if not pair:
         return None, {}, "unlinked, missing or duplicate target"
     obj, record = pair
-    scene = context.scene
-    if (record.get("project") != scene.get(PROJECT) or record.get("scene") != scene.get(SCENE)
-            or record.get("document") != document() or context.view_layer.objects.get(obj.name) != obj
-            or any(other != scene and other.get(SCENE) == record.get("scene") for other in bpy.data.scenes)
-            or (record.get("epoch") == EPOCH and record.get("runtime") != session_id(obj))
+    if (not _current_target(context, obj, record)
             or any(owner.get(k) != record.get(k) for k in ("project", "scene", "batch", "scale", "swap"))):
         return None, {}, "another scene, file or transfer"
     if (obj.library or obj.override_library or obj.data.library or len(obj.users_scene) != 1
@@ -347,21 +352,41 @@ def dismiss_review(obj):
         obj[RESULT] = json.dumps(info)
 
 
+def _reviewable(target, source):
+    return (target != source and target.type == source.type == "MESH"
+            and not read(target, RESULT).get("review") and bool(read(source, RESULT))
+            and source.data != target.data and not target.library and not target.override_library
+            and not target.data.library and not target.data.shape_keys and not target.vertex_groups
+            and not target.modifiers and target.data.users == 1 and len(target.users_scene) == 1
+            and not target.constraints and not target.animation_data and target.visible_get())
+
+
+def review_target(context, source):
+    """Suggest a selection only. Never infer an original from a name or a path."""
+    info = read(source, RESULT)
+    if (not info.get("review") or not info.get("matched") or context.mode != "OBJECT"
+            or not receipts.valid_id(info.get("owner")) or not receipts.valid_id(info.get("batch"))):
+        return None
+    pair = index(context)[0].get(info["owner"])
+    if not pair:
+        return None
+    target, record = pair
+    if (record.get("batch") == info["batch"] and _current_target(context, target, record)
+            and target in context.selectable_objects and _reviewable(target, source)):
+        return target
+    return None
+
+
 def review_pair(context):
     """Require a user-selected return and a separate active target."""
     target = context.active_object
     selected = list(context.selected_objects)
-    if (target is None or target.type != "MESH" or len(selected) != 2
-            or target not in selected or context.mode != "OBJECT"):
+    if target is None or len(selected) != 2 or target not in selected or context.mode != "OBJECT":
         return None
     source = next(obj for obj in selected if obj != target)
-    if (source.type != "MESH" or not read(source, RESULT) or source.data == target.data
-            or target.library or target.override_library or target.data.library
-            or target.data.shape_keys or target.vertex_groups or target.modifiers
-            or target.data.users > 1 or len(target.users_scene) != 1
-            or target.constraints or target.animation_data or target.hide_get()):
-        return None
-    return target, source
+    if _reviewable(target, source):
+        return target, source
+    return None
 
 
 def apply_review(context):

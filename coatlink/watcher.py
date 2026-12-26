@@ -30,6 +30,8 @@ def poll(force=False):
         context = bpy.context
         if context.scene is None or context.mode != "OBJECT":
             return INTERVAL
+        if "review" not in bridge.STATE:
+            bridge.refresh_reviews()
         try:
             bridge.advance_queue(context, background=not force)
         except (OSError, RuntimeError) as exc:
@@ -60,6 +62,9 @@ def _refresh_reviews(*_):
 
 
 def start():
+    # Enabling the add-on in an already open file skips load_post. Rebuild its
+    # badge once at idle, when Blender allows access to the scene again.
+    bridge.STATE.pop("review", None)
     for handlers in (bpy.app.handlers.load_post, bpy.app.handlers.undo_post, bpy.app.handlers.redo_post):
         if _refresh_reviews not in handlers:
             handlers.append(_refresh_reviews)

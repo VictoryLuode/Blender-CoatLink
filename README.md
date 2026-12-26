@@ -6,9 +6,10 @@ If you edit a mesh while it is away, its return arrives as a separate copy for r
 
 <img src="docs/images/blender-menu.png" width="100%" alt="Blender's CoatLink menu showing two selected parts, one in-place update and one returned copy awaiting review">
 
-In this Blender example a simulated return updated the bearing bracket. The bushing had
-been edited after export, so **Review copies** selects its return and leaves the edit intact.
-The manual scale shown is specific to this example. Leave **Export scale** at zero for automatic units.
+In this simulated return, CoatLink updated the bracket and kept a separate copy of the
+bushing because it had been edited in Blender. **Review copy** selects the bushing and
+its return together. It takes another confirmation to replace the mesh. The manual
+scale in this example is specific to the test. Leave **Export scale** at zero for automatic units.
 
 - Both panels start with **Export** and **Import**. See the [menu guide](docs/menus.md) for the controls in each application.
 - Each linked part carries its own units and axes, even when one return combines several sends.
@@ -86,37 +87,35 @@ Copying the files by hand and explicit install paths:
 
 ## Use
 
-1. `Export range` picks the selected objects (default) or every visible one, and the lines at the
-   end of `Export options` show what will be sent.  `Import as` picks how 3D-Coat opens it -
-   `Sculpt Object` by default.  `Remesh on send` (off by default, sculpt modes only) remeshes
-   the exported copy; the scene, the names and your own modifiers stay as they are.
-2. **`Export`**.  If 3D-Coat is not running, the job waits in the exchange folder until it is -
-   `Start 3D-Coat` is right there in the menu.
-3. Work in 3D-Coat, select the volumes you want to return and press **Export** in its
-   CoatLink panel. **File > Export To > CoatLinkBridge** is also available. A return that
-   lacks a matching source record always arrives as a separate object.
-4. In Blender, **Auto receive** picks up completed returns. With **Replace in place** enabled,
-   matching topology and an unchanged source allow a vertex update that preserves the origin,
-   UVs, material slots and children. **Restore previous mesh** reverses the last update.
-5. For a changed or uncertain match, the number beside **CoatLink** counts copies awaiting review.
-   Open **Status** and press **Review copies** to select them. **Keep as copies** dismisses
-   the visible copies without deleting anything. To replace a mesh explicitly, select one
-   return and make the destination active, then choose **Apply return to active…**.
-   The confirmation lists both objects. This replaces the whole mesh and unlinks the target.
+1. In Blender, select meshes in Object Mode and choose **CoatLink > Export**.
+   To send all visible meshes, choose **Visible objects** first. Check the mesh count
+   above the range buttons and the active mesh's size below them.
+2. In 3D-Coat, work on the model. Select the Sculpt Tree nodes to send back and press
+   **Export** in CoatLink. Selected nodes include their children. **Visible objects**
+   uses 3D-Coat's own export.
+3. Blender receives completed returns automatically. **Replace in place** updates safe
+   matches while preserving the origin, UVs, material slots and children. Use
+   **Restore previous mesh** to reverse the last update.
 
-**Shaders as materials** can give new objects a simple material based on a sculpt shader's
-preset. This approximates its colour and metallic values. Existing user materials stay intact.
+For separate objects, open **Import options** and choose **New objects** or **Import at cursor**.
+The same section controls **Auto receive** and **Materials**. When Auto receive is off,
+press **Import** to collect returns.
 
-From the 3D-Coat side, `Export` hands over **the nodes selected in the Sculpt Tree plus their
-children** - one node or several.  `Export range: Visible objects` uses 3D-Coat's own export
-instead.  Both send geometry only, no textures.  `Selected To Voxel` converts the selected
-nodes and their children by pressing 3D-Coat's own S/V badge, and accepts the dialog for you.
+### When a copy needs review
 
-Blender groups the controls under **Export options**, **Import options**, **Setup** and
-**Status**. Setup starts folded. If the menu stays open during a transfer, click the refresh
-icon beside **Copy details** to see the latest result.
+The number beside **CoatLink** counts pending copies in the file. If the menu stayed
+open during the transfer, use the refresh icon beside **Status** to update it.
 
-What every entry does, on both sides: [docs/menus.md](docs/menus.md).
+- **Keep copy** leaves both objects in the scene. With several copies, **Keep selected**
+  handles just the selected ones. **Keep all visible** applies to the current view.
+- **Review copy** selects the return and, when verified, its editable original. Otherwise
+  select the return first and the destination last. Choose **Apply to …** and check both
+  names before confirming **Replace mesh**. This replaces the whole mesh and unlinks
+  the destination. CoatLink keeps the return and one previous mesh.
+
+See the [menu guide](docs/menus.md) for sculpt import, remeshing, materials, queue recovery
+and diagnostics. **Setup** includes **Start 3D-Coat** in Blender. In 3D-Coat, use
+**More options** to reveal folder, launcher and full diagnostic controls.
 
 ## How it works
 

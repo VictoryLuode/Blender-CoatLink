@@ -97,7 +97,7 @@ removes the scripts and menu files CoatLink installed and its line in `startup.t
 settings, models in the exchange folder and other files in the extension folder stay where they are.
 If you customized the room buttons, uninstall saves the original bytes under
 `ExtraMenuItems/CoatLinkTools.xml.bak` or a numbered backup when that name is taken.
-The panel's **Remove tool buttons** uses the same rule. To restore a layout after
+In the 3D-Coat panel, **Setup > More options > Remove tool buttons** uses the same rule. To restore a layout after
 reinstalling, check the script paths in the backup and copy it back to `CoatLinkTools.xml`
 with 3D-Coat closed.
 If setup fails, it exits with status 1 and attempts to restore its earlier writes.

@@ -189,16 +189,16 @@ def main():
     # ---- Queue readout: what Blender left for us, without reading disk per frame ----
     queue_root = bridge.primary_root()
     panel.refresh_detail()
-    check("an empty queue is not a row - the panel stays quiet, Copy details still says it",
-          panel.QueueLabel == "" and "nothing" in panel.detail, panel.detail)
-    check("and no queue row is drawn while nothing waits",
-          not any("Queue:" in item for item in panel.ui()), panel.ui()[-6:])
+    check("the panel also finds a waiting import in the second exchange",
+          "bridge.obj" in panel.QueueLabel and "Press Import" in panel.QueueLabel
+          and os.path.basename(queued_model) in panel.detail, panel.detail)
     queued_path = os.path.join(bridge.app_folder(queue_root), "queued.obj")
     with open(queued_path, "w", encoding="utf-8") as handle:
         handle.write("# fake model\n")
     with open(bridge.import_txt(queue_root), "w", encoding="utf-8", newline="\n") as handle:
         handle.write(os.path.abspath(queued_path).replace("\\", "/") + "\n[ppp]\n")
-    panel.refresh_detail()
+    panel.RefreshStats()
+    check("status refresh rechecks the queue without importing", not coat.scene_imports)
     check("a queued model is named, so Pull is obviously the next step",
           "queued.obj" in panel.QueueLabel, panel.QueueLabel)
     check("the queue readout is drawn in the panel",
@@ -208,6 +208,11 @@ def main():
     panel.PullFromBlender()
     check("pull imports the queued model", coat.scene_imports == [queued_model], coat.scene_imports)
     check("pull reports what it took", "Imported" in panel.status, panel.status)
+    check("an empty queue stays quiet after a successful import",
+          panel.QueueLabel == "" and not any("Queue:" in item for item in panel.ui()))
+    panel.refresh_detail()
+    check("explicit details still identify an empty queue",
+          panel.QueueLabel == "" and "nothing" in panel.detail, panel.detail)
     check("the queue file is consumed so 3D-Coat does not import it twice",
           not os.path.isfile(bridge.import_txt(own_root)))
 
@@ -266,6 +271,10 @@ def main():
     check("an older notification survives a second send", open(signal).read().strip() == previous)
     check("the second signal refers to the second model", bridge.signal_matches(stale + ".ready", stale))
     check("send reports the file", "Exported" in panel.status and os.path.basename(stale) in panel.status, panel.status)
+    check("the panel and toast prioritise scope and faces over internal filenames",
+          "Exported visible objects" in panel._headline() and "faces" in panel._headline()
+          and "bridge_return_" not in str(panel.ui())
+          and coat.messages[-1] == panel._headline(), panel.ui())
 
     # ---- an export that wrote nothing must not look like a send ----
     os.remove(signal)
@@ -294,12 +303,16 @@ def main():
         check("layout item '%s' exists on the panel" % name, hasattr(panel, name))
     check("layout starts with the two actions in one row, like the Blender menu",
           items[:3] == ["[1 1]", "SendToBlender", "PullFromBlender"], items[:3])
-    check("the panel keeps no fold-out either", not hasattr(panel, "Advanced"))
-    check("so the advanced controls are on screen without unfolding",
-          all(name in items for name in ("Detect", "OpenFolder", "StartBlender",
-                                         "RemoveLauncher")),
-          [item for item in items if item in ("Detect", "OpenFolder", "StartBlender",
-                                              "RemoveLauncher", "Advanced")])
+    check("routine controls are accessible while maintenance actions are collapsed",
+          all(name in items for name in ("Detect", "ShowMore", "RefreshStats", "CopyDetails"))
+          and not any(name in items for name in ("RemoveLauncher", "CopyFullDetails")))
+    panel.ShowMore()
+    expanded = panel.ui()
+    check("all maintenance actions are one click away",
+          all(name in expanded and callable(getattr(panel, name, None)) for name in
+              ("OpenFolder", "StartBlender", "RemoveLauncher", "ShowLess", "CopyFullDetails")))
+    panel.ShowLess()
+    check("closing the extra controls restores the compact panel", items == panel.ui())
     scope_index = next(index for index, item in enumerate(items)
                        if item.startswith("SendScope,[#"))
     check("the scope is the first thing inside the Export options block, like Blender's",
@@ -323,12 +336,12 @@ def main():
     panel.SendScope = bridge.SEND_SCOPES.index("scene")
     check("layout offers the same actions as Blender",
           {"SendToBlender", "PullFromBlender", "Detect", "OpenFolder", "StartBlender"} <=
-          {item.split(",", 1)[0] for item in plain}, plain)
+          {item.split(",", 1)[0] for item in expanded}, expanded)
     check("the layout has no format control",
           not any(item.startswith("format,") for item in items), items)
     check("layout shows the status line", any(item.startswith("#") for item in items))
     check("layout tells the user how to reopen the panel",
-          any(bridge.REOPEN_HINT in item for item in items), items)
+          any(bridge.REOPEN_HINT in item for item in expanded), expanded)
 
     # ---- the two menus are meant to read the same ----
     translations = {args[0]: args[1] for args in coat.ui.addTranslation.calls if len(args) >= 2}
@@ -348,7 +361,7 @@ def main():
           and bridge.SEND_SCOPE_LABELS == "#Selected objects|#Visible objects",
           (bridge.SEND_SCOPES, bridge.SEND_SCOPE_LABELS))
     for name in ("ExportType", "SendScope", "ReductionPercent",
-                 "Detect", "OpenFolder", "StartBlender", "RemoveLauncher"):
+                 "Detect", "OpenFolder", "StartBlender", "RemoveLauncher", "ShowMore", "ShowLess"):
         check("the panel control '%s' has a readable label" % name,
               translations.get(name), translations)
 
@@ -821,16 +834,16 @@ def main():
     panel.ReductionPercent = 35
     panel.process()
     check("a number typed in the panel is stored", bridge.reduction_percent() == 35, bridge.load_state())
-    bridge.set_reduction_percent(50)
+    panel.ReductionPercent = 50
+    panel.process()
 
     # from now on our value is pushed in and the dialog is confirmed automatically
     cmd.calls = []
-    bridge.set_reduction_percent(50)
+    bridge.set_reduction_percent(80)  # another panel must not override the displayed value
     panel.SendToBlender()
-    check("a stored percentage is pushed into 3D-Coat's slider", ("slider", slider, 50.0) in cmd.calls,
+    check("the displayed percentage is pushed into 3D-Coat's slider", ("slider", slider, 50.0) in cmd.calls,
           [call for call in cmd.calls if isinstance(call, tuple)])
-    check("the export dialog is still confirmed for the user",
-          ("$DialogButton#1",) in coat.ui.cmd.calls, coat.ui.cmd.calls[-3:])
+    check("the direct route exported a model with no dialog", "via direct" in panel.detail, panel.detail)
     check("the slider really holds our value", cmd.sliders.get(slider) == 50.0, cmd.sliders)
     check("the status line reports the reduction", "reduction requested 50%" in panel.status, panel.status)
 
@@ -846,8 +859,19 @@ def main():
     check("the textures field is still 3D-Coat's own", field == "$ExportOpt::ExportTextures", field)
     check("and no state key asks for textures any more",
           not hasattr(bridge, "export_textures"), bridge.load_state())
+    # A direct export never opens the dialog. Simulate consumption of the previous
+    # signal and make the next export take the native AppLink route.
+    previous_signal = bridge.signal_path(bridge.primary_root())
+    if os.path.isfile(previous_signal):
+        os.remove(previous_signal)
+    coat.direct_export = None
+    coat.ui.cmd.calls.clear()
     cmd.calls = []
     panel.SendToBlender()
+    check("the native dialog ran on this click",
+          "AppLink" in panel.detail and ("$DialogButton#1",) in coat.ui.cmd.calls, panel.status)
+    check("a captured dialog value updates the open panel and the saved setting",
+          panel.ReductionPercent == bridge.reduction_percent() == 50, panel.ReductionPercent)
     check("every export sets 3D-Coat's texture checkbox itself",
           ("bool", field, False) in cmd.calls, [c for c in cmd.calls if isinstance(c, tuple)])
     check("so the folder does not depend on what that dialog was left at",
@@ -890,7 +914,8 @@ def main():
     check("no texture manifest was created", not os.path.isfile(os.path.join(os.path.dirname(path), "paint.json")))
 
     # back to sculpt for what follows
-    bridge.set_export_kind("sculpt")
+    panel.ExportType = bridge.KINDS.index("sculpt")
+    panel.process()
     coat.direct_export = None
     # ---- the Setup button opens 3D-Coat's own panel, never a Qt window ----
     coat.dialog_log = []

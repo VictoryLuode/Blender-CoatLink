@@ -16,6 +16,7 @@ import textwrap
 import bpy
 
 from . import applink, bridge, geometry, receipts
+from .bridge import short_name
 
 POPOVER_ID = "COATLINK_PT_menu"
 
@@ -43,8 +44,7 @@ class COATLINK_OT_send(bpy.types.Operator):
         p = bridge.prefs(context)
         if p is None:
             return False
-        candidates = context.visible_objects if p.scope == "scene" else context.selected_objects
-        if not any(o.type == "MESH" for o in candidates):
+        if not bridge.export_meshes(context, p.scope == "scene"):
             cls.poll_message_set("Select a mesh or choose Visible objects")
             return False
         return True
@@ -73,7 +73,7 @@ class COATLINK_OT_pull(bpy.types.Operator):
             return False
         return True
 
-    force: bpy.props.BoolProperty(default=False)
+    force: bpy.props.BoolProperty(default=False, options={"HIDDEN", "SKIP_SAVE"})
 
     def execute(self, context):
         try:
@@ -89,7 +89,8 @@ class COATLINK_OT_pull(bpy.types.Operator):
             self.report({"ERROR"}, bridge.STATE["last_error"])
             return {"CANCELLED"}
         if not messages:
-            bridge._set_message("No new model. Send from 3D-Coat first.")
+            # An automatic import may have completed just before this click.
+            # Preserve its result and any earlier error in the menu.
             self.report({"INFO"}, "No new model. Send from 3D-Coat first.")
         for message in messages:
             self.report({"INFO"}, message)
@@ -98,7 +99,7 @@ class COATLINK_OT_pull(bpy.types.Operator):
 
 class COATLINK_OT_detect(bpy.types.Operator):
     bl_idname = "coatlink.detect"
-    bl_label = "Use detected folder"
+    bl_label = "Detect"
     bl_description = "Find the 3D-Coat exchange folder and prepare the AppLink folder inside it"
     bl_options = {"REGISTER"}
 
@@ -117,6 +118,10 @@ class COATLINK_OT_detect(bpy.types.Operator):
             folder = applink.ensure_app_folder(exchange)
             diagnostics = bridge.refresh_diagnostics(context, full=True)
             bridge._set_message(" | ".join(diagnostics[1:4]))
+            if diagnostics[2] == "Exchange: unconfirmed":
+                bridge.STATE["panel_message"] = "Folder ready. Open CoatLink in 3D-Coat to confirm."
+            else:
+                bridge.STATE["panel_message"] = "Folder ready · " + diagnostics[2]
         except Exception as exc:
             bridge._set_message("Detect failed: %s" % exc)
             self.report({"ERROR"}, str(exc))
@@ -239,43 +244,93 @@ class COATLINK_OT_refresh_status(bpy.types.Operator):
 
     def execute(self, context):
         bridge.refresh_reviews()
-        bridge.refresh_diagnostics(context)
+        bridge.refresh_diagnostics(context, full=True)
         return {"FINISHED"}
+
+
+def _review_scope(context):
+    visible = bridge.review_copies(context.visible_objects)
+    selected = [obj for obj in visible if obj.select_get()]
+    return visible, selected
 
 
 class COATLINK_OT_review(bpy.types.Operator):
     bl_idname = "coatlink.review"
     bl_label = "Review returned copies"
-    bl_description = "Select the returned copies that were kept separate"
+    bl_description = "Select visible returns. For one copy, also select its verified original if editable"
     bl_options = {"UNDO"}
 
+    @classmethod
+    def poll(cls, context):
+        return context.mode == "OBJECT"
+
     def execute(self, context):
-        copies = bridge.review_copies(context.visible_objects)
+        visible, selected = _review_scope(context)
+        copies = selected if len(selected) == 1 else visible
+        selectable = set(context.selectable_objects)
+        copies = [obj for obj in copies if obj in selectable]
         if not copies:
-            self.report({"WARNING"}, "No review copies visible in this view layer")
+            self.report({"WARNING"}, "No selectable review copies in this view")
             return {"CANCELLED"}
+        target = geometry.review_target(context, copies[0]) if len(copies) == 1 else None
         for obj in context.selected_objects:
             obj.select_set(False)
         for obj in copies:
             obj.select_set(True)
-        context.view_layer.objects.active = copies[0]
+        if target is not None:
+            target.select_set(True)
+            context.view_layer.objects.active = target
+            self.report({"INFO"}, "Reviewing %s with %s" % (copies[0].name, target.name))
+        else:
+            context.view_layer.objects.active = copies[0]
+            if len(copies) == 1:
+                self.report({"INFO"}, "To apply, also select an editable target last")
         return {"FINISHED"}
+
+
+def _review_ids(copies):
+    return ",".join(str(geometry.session_id(obj)) for obj in copies)
 
 
 class COATLINK_OT_keep(bpy.types.Operator):
     bl_idname = "coatlink.keep"
     bl_label = "Keep as copies"
-    bl_description = "Keep the visible return copies and dismiss their review"
+    bl_description = "Keep selected review copies, or all visible review copies if none are selected"
     bl_options = {"UNDO"}
 
+    # A new automatic import can arrive while the menu is already open.
+    expected: bpy.props.StringProperty(options={"HIDDEN", "SKIP_SAVE"})
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == "OBJECT"
+
     def execute(self, context):
-        copies = bridge.review_copies(context.visible_objects)
+        visible, selected = _review_scope(context)
+        copies = selected or visible
+        if not copies:
+            self.report({"WARNING"}, "No review copies visible in this view layer")
+            return {"CANCELLED"}
+        if self.expected and self.expected != _review_ids(copies):
+            self.report({"WARNING"}, "Review copies changed. Check the selection and try again.")
+            return {"CANCELLED"}
+        pair = geometry.review_pair(context)
         for obj in copies:
             geometry.dismiss_review(obj)
+        if pair and pair[1] in copies:
+            pair[0].select_set(False)
+            context.view_layer.objects.active = pair[1]
         bridge.refresh_reviews()
         bridge.STATE["summary"] = ""
-        bridge._set_message("%d returned copies kept" % len(copies))
+        bridge._set_message("Kept %s" % (copies[0].name if len(copies) == 1 else "%d copies" % len(copies)))
         return {"FINISHED"}
+
+
+def _pair_key(pair):
+    if pair:
+        return tuple((geometry.session_id(obj), geometry.session_id(obj.data),
+                      obj.name, len(obj.data.vertices)) for obj in pair)
+    return None
 
 
 class COATLINK_OT_apply_review(bpy.types.Operator):
@@ -289,20 +344,31 @@ class COATLINK_OT_apply_review(bpy.types.Operator):
         return geometry.review_pair(context) is not None
 
     def invoke(self, context, event):
-        return context.window_manager.invoke_props_dialog(self, width=430)
+        self._confirmed_pair = _pair_key(geometry.review_pair(context))
+        return context.window_manager.invoke_props_dialog(self, width=430, confirm_text="Replace mesh")
 
     def draw(self, context):
         pair = geometry.review_pair(context)
         if pair:
             target, source = pair
-            self.layout.label(text="%s → %s" % (source.name, target.name), icon="ERROR")
+            self.layout.label(text="Replace: " + target.name, icon="ERROR")
+            self.layout.label(text="With: " + source.name)
+            reason = geometry.read(source, geometry.RESULT).get("reason")
+            if reason:
+                self.layout.label(text="Separate copy: " + reason)
             self.layout.label(text="%d → %d vertices. UVs and attributes may change." % (
                 len(target.data.vertices), len(source.data.vertices)))
             self.layout.label(text="Keeps the return and the previous target mesh. Unlinks target.")
 
     def execute(self, context):
         try:
+            pair = geometry.review_pair(context)
+            if not pair or (hasattr(self, "_confirmed_pair") and self._confirmed_pair != _pair_key(pair)):
+                raise RuntimeError("The selection or mesh changed. Review the pair again.")
             target = geometry.apply_review(context)
+            # Finish on the chosen mesh. A subsequent Export should not include
+            # the overlapping return, and the previous backup stays one click away.
+            pair[1].select_set(False)
             bridge.clear_link(target)
             bridge.refresh_reviews()
         except Exception as exc:
@@ -310,6 +376,7 @@ class COATLINK_OT_apply_review(bpy.types.Operator):
             return {"CANCELLED"}
         bridge.STATE["summary"] = ""
         bridge._set_message("Applied return to %s. Previous mesh available." % target.name)
+        bridge.STATE["panel_message"] = "Applied to " + short_name(target.name)
         return {"FINISHED"}
 
 
@@ -335,6 +402,156 @@ class COATLINK_OT_restore(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def _heading_note(header, text):
+    note = header.row(align=True)
+    note.alignment = "RIGHT"
+    note.label(text=text)
+
+
+def _draw_export(layout, context, p, objects):
+    header, body = layout.panel("coatlink_send_options", default_closed=False)
+    header.label(text="Export options")
+    count = "1 mesh" if len(objects) == 1 else "%d meshes" % len(objects)
+    if not body:
+        count += " · " + ("Visible objects" if p.scope == "scene" else "Selected objects")
+    _heading_note(header, count)
+    if not body:
+        return
+    column = body.column(align=True)
+    column.row(align=True).prop(p, "scope", expand=True)
+    column.prop(p, "mode", text="Import as")
+    row = column.row(align=True)
+    row.prop(p, "send_origin", text="Send to origin")
+    if p.mode in geometry.SCULPT_MODES:
+        row.prop(p, "remesh", text="Remesh on send")
+    if geometry.remeshing(p):
+        row = column.row(align=True)
+        auto = row.row(align=True)
+        auto.ui_units_x = 3
+        auto.prop(p, "auto_voxel_size", text="Auto")
+        if p.auto_voxel_size:
+            row.prop(p, "voxel_resolution", text="Detail")
+        else:
+            row.prop(p, "manual_voxel_size", text="Voxel size")
+        row.prop(p, "remesh_adaptivity", text="Adaptivity")
+    if context.mode == "OBJECT":
+        for line in bridge.preview(context, p, objects):
+            column.label(text=line)
+
+
+def _draw_import(layout, p):
+    header, body = layout.panel("coatlink_return", default_closed=True)
+    header.label(text="Import options")
+    if not body:
+        destination = p.bl_rna.properties["destination"].enum_items[p.destination].name
+        _heading_note(header, ("Auto receive" if p.auto_pull else "Manual") + " · " + destination)
+        return
+    column = body.column(align=True)
+    column.prop(p, "auto_pull", text="Auto receive")
+    column.row(align=True).prop(p, "destination", expand=True)
+    column.prop(p, "material_mode", text="Materials")
+
+
+def _draw_setup(layout, p):
+    header, body = layout.panel("coatlink_setup", default_closed=True)
+    header.label(text="Setup")
+    if not body:
+        info = bridge.STATE.get("coat") or {}
+        if ((not p.coat_scale and bridge.units_factor(info)[0] is None)
+                or "detect" in bridge.status().lower()):
+            row = header.row(align=True)
+            row.alignment = "RIGHT"
+            row.operator("coatlink.detect", text="Detect", icon="VIEWZOOM")
+        return
+    column = body.column(align=True)
+    row = column.row(align=True)
+    row.operator("coatlink.detect", text="Detect", icon="VIEWZOOM")
+    row.operator("coatlink.open_folder", text="Open folder", icon="FILE_FOLDER")
+    row.operator("coatlink.launch", text="Start 3D-Coat", icon="PLAY")
+    column.prop(p, "axis_mode", text="Axis")
+    column.prop(p, "coat_scale", text="Export scale (0 = auto)")
+    column.prop(p, "match_scale", text="Match scale on import")
+    row = column.row(align=True)
+    row.prop(p, "apply_modifiers", text="Modifiers")
+    row.prop(p, "skip_dialogs", text="Skip dialogs")
+    row = column.row(align=True)
+    row.operator("coatlink.unlink", text="Unlink selected", icon="UNLINKED")
+    if bridge.INBOX.last:
+        replay = "Force re-read · " + bridge._stamp(bridge.INBOX.last.created)
+        row.operator("coatlink.pull", text=replay, icon="FILE_REFRESH").force = True
+    if bridge.STATE.get("queued"):
+        column.operator("coatlink.take_over", text="Take over queue…", icon="ERROR")
+
+
+def _draw_review(column, context):
+    if context.mode != "OBJECT":
+        return
+    pair = geometry.review_pair(context)
+    if bridge.STATE.get("review"):
+        visible, selected = _review_scope(context)
+        if not visible:
+            column.label(text="Review copies are outside this view", icon="HIDE_ON")
+        else:
+            copies = selected or visible
+            if len(copies) == 1:
+                obj = copies[0]
+                reason = geometry.read(obj, geometry.RESULT).get("reason", "")
+                column.label(text="%s · %s" % (short_name(obj.name, 18), reason), icon="INFO")
+            row = column.row(align=True)
+            if not pair or pair[1] not in copies:
+                text = "Review copy" if len(selected) == 1 or len(visible) == 1 else "Review copies (%d)" % len(visible)
+                row.operator("coatlink.review", text=text, icon="RESTRICT_SELECT_OFF")
+            if selected:
+                keep = "Keep selected (%d)" % len(selected)
+            else:
+                keep = "Keep copy" if len(visible) == 1 else "Keep all visible (%d)" % len(visible)
+            row.operator("coatlink.keep", text=keep, icon="CHECKMARK").expected = _review_ids(copies)
+    if pair:
+        column.operator("coatlink.apply_review", text="Apply to %s…" % short_name(pair[0].name), icon="IMPORT")
+    if geometry.backup_available(context.active_object):
+        column.operator("coatlink.restore", text="Restore previous mesh · " + short_name(context.active_object.name),
+                        icon="LOOP_BACK")
+
+
+def _draw_status(layout, context):
+    state = bridge.STATE
+    header, body = layout.panel("coatlink_status", default_closed=True)
+    header.label(text="Status")
+    message = state.get("panel_message")
+    if message is None:
+        message = bridge.status(context)
+    if not message and state["last_pull"] >= state["last_send"]:
+        message = state.get("summary", "")
+    # Folding hides diagnostics only. Warnings and pending actions stay visible.
+    row = header.row(align=True)
+    row.alignment = "RIGHT"
+    if len(message) <= 35:
+        row.label(text=message + "  ")
+    row.operator("coatlink.refresh_status", text="", icon="FILE_REFRESH")
+    column = (body or layout).column(align=True)
+    if len(message) > 35:
+        for line in status_lines(message):
+            if line:
+                column.label(text=line)
+    _draw_review(column, context)
+    if not body:
+        return
+    if state.get("last_export_scale"):
+        column.label(text=state["last_export_scale"])
+    details = state.get("result") or []
+    for line in details[:3]:
+        for part in textwrap.wrap(line, width=50)[:2]:
+            column.label(text=part)
+    if len(details) > 3:
+        column.label(text="Copy details for the full list")
+    for line in state.get("diagnostics", []):
+        column.label(text=line)
+    row = column.row(align=True)
+    row.operator("coatlink.copy_details", text="Copy details", icon="COPYDOWN")
+    row.operator("coatlink.copy_details", text="Copy full details").full = True
+    column.label(text="Full details include local paths", icon="INFO")
+
+
 class COATLINK_PT_menu(bpy.types.Panel):
     """The whole bridge UI, opened from the top-bar button."""
 
@@ -350,132 +567,19 @@ class COATLINK_PT_menu(bpy.types.Panel):
         if p is None:
             layout.label(text="Preferences unavailable", icon="ERROR")
             return
-
-        # The two actions lead, so the panel opens on the thing the add-on is for.  The
-        # four sections that follow are the same sections, in the same order, with the
-        # same words as the 3D-Coat panel (which opens on its two buttons too) - drawn
-        # as fold-out sections the way Blender's own popovers group things: a small
-        # header carrying the title, and a body only drawn while the section is open.
-        # All but Setup start open: folding is for putting a long tail away, never for
-        # hiding something a first run needs.  Inside a section, same-kind switches
-        # share a line and anything with longer text keeps a line to itself.
-        candidates = context.visible_objects if p.scope == "scene" else context.selected_objects
-        objects = [obj for obj in candidates if obj.type == "MESH"]
+        objects = bridge.export_meshes(context, p.scope == "scene")
         row = layout.row(align=True)
-        row.scale_y = 1.6
+        row.scale_y = 1.5
         send = row.row(align=True)
         send.enabled = bool(objects)
         send.operator("coatlink.send", text="Export", icon="EXPORT")
         row.operator("coatlink.pull", text="Import", icon="IMPORT")
-
-        header, body = layout.panel("coatlink_send_options", default_closed=False)
-        header.label(text="Export options")
-        if body:
-            column = body.column(align=True)
-            column.prop(p, "scope", text="Export range")
-            if not objects and p.scope == "selected":
-                column.operator("coatlink.visible", text="Use visible objects", icon="HIDE_OFF")
-            column.prop(p, "mode", text="Import as")
-            column.prop(p, "send_origin", text="Send to origin")
-            remesh = column.row(align=True)
-            remesh.enabled = p.mode in geometry.SCULPT_MODES
-            remesh.prop(p, "remesh", text="Remesh on send")
-            settings = column.row(align=True)
-            settings.enabled = geometry.remeshing(p)
-            auto = settings.row(align=True)
-            auto.ui_units_x = 3
-            auto.prop(p, "auto_voxel_size", text="Auto")
-            size = settings.row(align=True)
-            size.active = not p.auto_voxel_size
-            size.prop(p, "manual_voxel_size", text="Voxel size")
-            settings.prop(p, "remesh_adaptivity", text="Adaptivity")
-            if geometry.remeshing(p) and p.auto_voxel_size:
-                column.prop(p, "voxel_resolution", text="Resolution")
-            for line in bridge.preview(context, p, objects):
-                column.label(text=line)
-
-        header, body = layout.panel("coatlink_return", default_closed=False)
-        header.label(text="Import options")
-        if body:
-            column = body.column(align=True)
-            row = column.row(align=True)
-            row.prop(p, "auto_pull", text="Auto receive")
-            row.prop(p, "strip_materials", text="Without materials")
-            # Two switches to a line: these two are what a return does to the scene, and
-            # "Replace in place" is the one of them that can write over a model by name.
-            row = column.row(align=True)
-            replace = row.row(align=True)
-            replace.active = not p.import_at_cursor
-            replace.prop(p, "replace_in_place", text="Replace in place")
-            shaders = row.row(align=True)
-            shaders.enabled = not p.strip_materials
-            shaders.prop(p, "shader_materials", text="Shaders as materials")
-            column.prop(p, "import_at_cursor", text="Import at cursor")
-
-        header, body = layout.panel("coatlink_setup", default_closed=True)
-        header.label(text="Setup")
-        if body:
-            column = body.column(align=True)
-            column.prop(p, "axis_mode", text="Axis")
-            row = column.row(align=True)
-            row.prop(p, "coat_scale", text="Export scale (0 = auto)")
-            column.prop(p, "match_scale", text="Match scale on import")
-            row = column.row(align=True)
-            row.prop(p, "apply_modifiers", text="Modifiers")
-            row.prop(p, "skip_dialogs", text="Skip dialogs")
-            row = column.row(align=True)
-            row.operator("coatlink.detect", text="Detect", icon="VIEWZOOM")
-            row.operator("coatlink.open_folder", text="Open folder", icon="FILE_FOLDER")
-            row = column.row(align=True)
-            row.operator("coatlink.launch", text="Start 3D-Coat", icon="PLAY")
-            replay = row.row(align=True)
-            replay.enabled = bool(bridge.INBOX.last)
-            replay.operator("coatlink.pull", text="Force re-read", icon="FILE_REFRESH").force = True
-            if bridge.INBOX.last:
-                last = bridge.INBOX.last
-                column.label(text="Snapshot %s | %s" % (bridge._stamp(last.created), os.path.basename(last.original)[:22]))
-            if bridge.STATE.get("queued"):
-                column.operator("coatlink.take_over", text="Take over queue…", icon="ERROR")
-            column.operator("coatlink.unlink", text="Unlink selected", icon="UNLINKED")
-
-        # The readout stays open: this is where an error stays visible after the toast
-        # has gone, so folding it away would fold away the failures too.
-        header, body = layout.panel("coatlink_status", default_closed=False)
-        header.label(text="Status")
-        if body:
-            column = body.column(align=True)
-            message = bridge.STATE.get("panel_message")
-            for line in status_lines(bridge.status(context) if message is None else message):
-                if line:
-                    column.label(text=line)
-            last_scale = bridge.STATE.get("last_export_scale")
-            if last_scale and message is None:
-                for line in textwrap.wrap(last_scale, width=44):
-                    column.label(text=line)
-            if bridge.STATE.get("summary") and bridge.STATE["last_pull"] >= bridge.STATE["last_send"]:
-                column.label(text=bridge.STATE["summary"])
-                details = bridge.STATE.get("result", [])
-                scales = list(dict.fromkeys(line for line in details if line.startswith(
-                    ("Import scale ", "Applied units "))))
-                for line in [s for s in details if s not in scales][:2]:
-                    for part in textwrap.wrap(line, width=55)[:2]:
-                        column.label(text=part)
-                if scales:
-                    column.label(text=scales[0] if len(scales) == 1 else "Multiple import scales")
-            if bridge.STATE.get("review"):
-                row = column.row(align=True)
-                row.operator("coatlink.review", text="Review copies (%d)" % len(bridge.STATE["review"]))
-                row.operator("coatlink.keep", text="Keep as copies")
-            if geometry.review_pair(context):
-                column.operator("coatlink.apply_review", text="Apply return to active…")
-            if geometry.backup_available(context.active_object):
-                column.operator("coatlink.restore", text="Restore previous mesh", icon="LOOP_BACK")
-            for line in bridge.STATE.get("diagnostics", []):
-                column.label(text=line)
-            row = column.row(align=True)
-            row.operator("coatlink.refresh_status", text="", icon="FILE_REFRESH")
-            row.operator("coatlink.copy_details", text="Copy details", icon="COPYDOWN")
-            row.operator("coatlink.copy_details", text="Copy full details").full = True
+        if context.mode != "OBJECT":
+            layout.label(text="Switch to Object Mode to export or import", icon="INFO")
+        _draw_export(layout, context, p, objects)
+        _draw_import(layout, p)
+        _draw_setup(layout, p)
+        _draw_status(layout, context)
 
 
 CLASSES = (
