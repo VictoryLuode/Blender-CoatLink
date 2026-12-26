@@ -716,6 +716,28 @@ def main():
     check("a junk target is refused", "not a number" in bridge.scale_to_size("big"),
           bridge.scale_to_size("big"))
 
+    coat.transforms = []
+    for dims in [[float("-inf")] * 3, [1, float("nan"), 2], [1, 2, float("inf")], [-1, 2, 3]]:
+        coat.current_size = dims
+        panel.RefreshStats()
+        bridge.scale_to_size(4)
+        check("invalid bounds are unavailable: %s" % dims, bridge.current_size() is None
+              and panel.SizeLabel == "Size: no object selected" and not coat.transforms)
+    coat.current_size = [2, 0, 1]
+    check("zero thickness is valid", bridge.size_line() == "Size: 2.000 x 0.000 x 1.000 m")
+    for target in [float("nan"), float("inf"), 5e-324]:
+        bridge.scale_to_size(target)
+    coat.current_size = [1e-310, 0, 0]
+    bridge.scale_to_size(4)
+    check("invalid targets and ratios never transform", not coat.transforms)
+    coat.current_size = [2, 0, 1]
+    from unittest.mock import patch
+    with patch("fake_coat._Box.GetCenter") as center:
+        center.return_value.x = float("nan")
+        check("an invalid center never transforms", "invalid object center" in bridge.scale_to_size(4)
+              and not coat.transforms)
+    bridge.scale_to_size(4)
+    check("planes scale by the longest side", len(coat.transforms) == 1 and coat.transforms[0][2] == 2)
     coat.current_size = [0.0, 0.0, 0.0]
     check("an empty object is not divided by zero",
           "no measurable size" in bridge.scale_to_size(4.0), bridge.scale_to_size(4.0))

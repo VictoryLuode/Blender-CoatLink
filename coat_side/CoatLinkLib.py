@@ -24,6 +24,7 @@
 #
 # 3D-Coat registers more than one exchange root, so both are handled.
 
+import math
 import os
 import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -1214,15 +1215,25 @@ def scene_scale_note():
         return "3D-Coat scale unknown (%s)" % exc
 
 
-def current_size():
-    """(x, y, z, units) of the element 3D-Coat has current, or None."""
+def _measurement():
+    """Keep the bounds and the element together for a possible transform."""
     try:
-        box = coat.Scene.current().Volume().calcWorldSpaceAABB()
-        return (float(box.GetSizeX()), float(box.GetSizeY()), float(box.GetSizeZ()),
-                str(coat.Scene.GetSceneUnits() or ""))
+        element = coat.Scene.current()
+        box = element.Volume().calcWorldSpaceAABB()
+        sizes = (float(box.GetSizeX()), float(box.GetSizeY()), float(box.GetSizeZ()))
+        # Empty volumes can return -inf without raising. A planar mesh has a valid zero axis.
+        if not all(math.isfinite(side) and side >= 0 for side in sizes):
+            return None
+        return element, box, sizes + (str(coat.Scene.GetSceneUnits() or ""),)
     except Exception as exc:
         log("size: could not measure the current object (%s)" % exc)
         return None
+
+
+def current_size():
+    """(x, y, z, units) of the element 3D-Coat has current, or None."""
+    measurement = _measurement()
+    return measurement[2] if measurement else None
 
 
 def size_line():
@@ -1243,23 +1254,27 @@ def scale_to_size(target, only_if_larger=False):
     """
     try:
         target = float(target)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return "target size is not a number"
-    if target <= 0:
+    if not math.isfinite(target) or target <= 0:
         return "target size must be above zero"
-    measured = current_size()
-    if not measured:
+    measurement = _measurement()
+    if not measurement:
         return "select something in 3D-Coat first"
+    element, box, measured = measurement
     largest = max(measured[:3])
     if largest <= 0:
         return "the current object has no measurable size"
     if only_if_larger and largest >= target:
         return "already %.3f (target %.3f, left alone)" % (largest, target)
     factor = target / largest
+    if not math.isfinite(factor) or factor <= 0:
+        return "invalid scale factor"
     try:
-        element = coat.Scene.current()
-        box = element.Volume().calcWorldSpaceAABB()
-        element.transform_single(coat.mat4.ScalingAt(box.GetCenter(), factor))
+        center = box.GetCenter()
+        if not all(math.isfinite(v) for v in (center.x, center.y, center.z)):
+            return "invalid object center"
+        element.transform_single(coat.mat4.ScalingAt(center, factor))
     except Exception as exc:
         return "scaling failed: %s" % exc
     log("size: longest side %.4f -> %.4f (x%.4f)" % (largest, target, factor))

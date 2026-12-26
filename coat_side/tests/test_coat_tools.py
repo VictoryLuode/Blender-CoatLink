@@ -14,6 +14,7 @@ import runpy
 import shutil
 import sys
 import tempfile
+from pathlib import Path
 import xml.etree.ElementTree as ET
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -140,6 +141,39 @@ def main():
           CoatLinkMenu.extra_menu_dir())
     tree = ET.parse(os.path.join(write_into, "CoatLinkTools.xml"))
     entries = tree.findall("ExtraMenuItem")
+    tool_path = Path(write_into) / CoatLinkMenu.TOOLS_FILE
+    generated = tool_path.read_bytes()
+    check("room XML starts with the host's root element", generated.startswith(b"<ClassArray.ExtraMenuItem>"))
+    bindings = [(row.findtext("inRoom"), row.findtext("MenuItem"), row.findtext("Command"))
+                for row in entries]
+    prefix = "script:" + CoatLinkMenu.windows_path(COAT_SIDE)
+    check("each room has each action once with its own script",
+          bindings == [(room, action, f"{prefix}/{action}.py")
+                       for room in ("Voxels", "Paint")
+                       for action in ("CoatLink_Send", "CoatLink_Pull", "CoatLink_Setup")])
+    declaration = b'<?xml version="1.0" encoding="UTF-8"?>\n'
+    body = generated.removeprefix(declaration)
+    tool_path.write_bytes(declaration + body)
+    check("upgrade changes only the declaration", CoatLinkMenu.write_tools_xml() == [tool_path.name]
+          and tool_path.read_bytes() == body)
+    check("repeated registration is stable", not CoatLinkMenu.write_tools_xml()
+          and tool_path.read_bytes() == body)
+    relocated = "C:/旧目录/Docs & Stuff"
+    tool_path.write_bytes(declaration + CoatLinkMenu._tools_xml(lib.xml_escape(relocated)).encode("utf-8"))
+    check("a relocated install rebinds all generated commands", CoatLinkMenu.write_tools_xml()
+          and tool_path.read_bytes() == body)
+    from unittest.mock import patch
+    with patch.object(CoatLinkMenu, "here", return_value=relocated):
+        CoatLinkMenu.write_tools_xml()
+        check("UTF-8 and escaped paths survive registration",
+              "旧目录/Docs &amp; Stuff" in tool_path.read_text(encoding="utf-8")
+              and ET.parse(tool_path).findtext("ExtraMenuItem/Command") ==
+              "script:" + relocated + "/CoatLink_Send.py")
+    custom = body.replace(b"<inSection>*", b"<inSection>Adjust", 1)
+    tool_path.write_bytes(declaration + custom)
+    CoatLinkMenu.write_tools_xml()
+    check("custom room sections survive migration and reload", tool_path.read_bytes() == custom
+          and not CoatLinkMenu.write_tools_xml() and tool_path.read_bytes() == custom)
     check("it declares every button in both rooms", len(entries) == 6, len(entries))
     ids = [entry.findtext("MenuItem") for entry in entries]
     rooms = sorted({entry.findtext("inRoom") for entry in entries})

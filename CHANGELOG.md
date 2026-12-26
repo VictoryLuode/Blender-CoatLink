@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.2.3
+
+* Write the room tool XML with the root element first, matching 3D-Coat's
+  template. Update older files while preserving custom button layouts.
+* Hide invalid bounds in the size readout and reject unsafe scaling. Flat
+  meshes with a zero thickness still report their dimensions.
+
 ## v0.2.2
 
 Update both halves together: transfers now use one file per trip, and a 0.2.1 half on the

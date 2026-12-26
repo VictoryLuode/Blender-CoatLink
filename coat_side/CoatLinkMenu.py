@@ -27,10 +27,9 @@ def windows_path(path):
     return str(path).replace("\\", "/")
 
 
-#: 3D-Coat reads these as XML.  Declaring the encoding costs a line and removes the guess
-#: a non-ASCII user folder would otherwise depend on; escaping the path is what keeps a
-#: folder called "Docs & Stuff" from making the whole file unreadable (see lib.xml_escape).
-MENU_HEAD = '<?xml version="1.0" encoding="UTF-8"?>\n<ClassArray.ExtraMenuItem>\n'
+# Match 3D-Coat's test_tool.xml. The root comes first, even for UTF-8 paths.
+LEGACY_DECLARATION = '<?xml version="1.0" encoding="UTF-8"?>'
+MENU_HEAD = "<ClassArray.ExtraMenuItem>\n"
 MENU_TAIL = "</ClassArray.ExtraMenuItem>\n"
 
 MENU_BLOCK = (
@@ -111,12 +110,24 @@ def _write_if_changed(path, text):
     """Write a file only when its content differs; returns the path or ""."""
     try:
         if os.path.isfile(path):
-            with open(path, "r", encoding="utf-8", errors="replace") as handle:
-                if handle.read() == text:
+            with open(path, "r", encoding="utf-8", newline="") as handle:
+                existing = handle.read()
+            if existing == text:
+                return ""
+            body = existing
+            first, _, rest = existing.partition("\n")
+            if first.rstrip("\r") == LEGACY_DECLARATION and rest.startswith("<ClassArray.ExtraMenuItem>"):
+                body = rest
+            # Rebind a relocated install only if the entire file matches our
+            # template. Keep custom sections, ordering and commands intact.
+            prefix = body.partition("<Command>script:")[2].partition("/CoatLink_Send.py")[0]
+            if not prefix or body.replace("\r\n", "\n") != _tools_xml(prefix):
+                if body == existing:
                     return ""
+                text = body
         os.makedirs(os.path.dirname(path), exist_ok=True)
         lib.receipts.write(path, text)
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         log("%s could not be written: %s" % (os.path.basename(path), exc))
         return ""
     return path
@@ -150,12 +161,15 @@ def retire_menu_xml():
     return []
 
 
-def write_tools_xml():
-    """The tool buttons: one entry per button per room, in TOOL_ROOMS order."""
-    where = lib.xml_escape(windows_path(here()))
+def _tools_xml(where):
     blocks = "".join(TOOL_BLOCK % {"room": room, "id": action, "here": where}
                      for room in TOOL_ROOMS for action in TOOL_ACTIONS)
-    return _write_extra(TOOLS_FILE, MENU_HEAD + blocks + MENU_TAIL)
+    return MENU_HEAD + blocks + MENU_TAIL
+
+
+def write_tools_xml():
+    """The tool buttons: one entry per button per room, in TOOL_ROOMS order."""
+    return _write_extra(TOOLS_FILE, _tools_xml(lib.xml_escape(windows_path(here()))))
 
 
 #: files older builds wrote that point at scripts which are gone
