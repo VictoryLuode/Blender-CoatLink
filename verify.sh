@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# verify.sh — 一条命令回答「这个仓现在可发布吗？」
+# verify.sh — 检查工作区源码、离线回归与已提交版本的两个安装包。
 #
-#   ./verify.sh           全量：版本一致 + 语法 + 两端离线测试 + 打包依赖
+#   ./verify.sh           全量：版本一致 + 语法 + 两端离线测试 + 已提交版本的打包检查
 #   ./verify.sh --quick   快速：只做版本一致 + 语法（改文档、小改时用）
 #
-# 退出码：0 = 全绿可发布；1 = 有失败。
+# 退出码 0 表示所选离线检查通过，1 表示有失败。真双端测试另跑。
 #
 # 三条纪律（动这个文件之前先读）：
 #   1. 每个 gate 都必须真的能变红。永远绿的 gate 比没有 gate 更糟——它是对
 #      坏代码的 ✓ 背书。加 gate 时故意弄坏一次，确认它红了，再改回来。
 #   2. 本脚本是验证的唯一入口：本地跑它、发版前跑它、将来 CI 也只调它。
-#   3. 版本号的唯一真源是 git tag；文件里的字面量是它的投影，两者必须相等。
+#   3. 版本号以 CHANGELOG.md 首个版本标题为准，插件版本号应与它一致。
 set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -163,19 +163,20 @@ else
   done
 fi
 
-# --------------------------------------------------------- 4. 打包依赖
-# 不做产物级试跑：package.sh 固定写 dist/，原地跑会覆盖已有产物。
-# 这里只验证它「跑得起来」的两个前提，产物级验证在 release.sh 里做。
-step "4. packaging prerequisites"
-if bash -n package.sh 2>/dev/null; then
-  pass "package.sh parses"
-else
+# --------------------------------------------------------- 4. 打包
+step "4. packaging"
+if ! bash -n package.sh 2>/dev/null; then
   fail "package.sh has a syntax error"
-fi
-if git archive --format=tar HEAD >/dev/null 2>&1; then
-  pass "git archive works (package.sh builds from the committed tree)"
+elif [ "$QUICK" -eq 1 ]; then
+  if git archive --format=tar HEAD >/dev/null 2>&1; then
+    pass "git archive works (actual packages skipped in quick mode)"
+  else
+    fail "git archive failed"
+  fi
+elif bash "$REPO/package.sh" --check; then
+  pass "both packages match committed HEAD (uncommitted edits excluded)"
 else
-  fail "git archive failed — package.sh cannot build from a committed tree"
+  fail "could not build or verify both packages from HEAD"
 fi
 
 # --------------------------------------------------------- 汇总

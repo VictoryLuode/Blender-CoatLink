@@ -3,9 +3,9 @@
 
     tests/live_roundtrip.sh [timeout-seconds] [path/to/blender.exe] [--origin]
 
-Sends a cube named BridgeTestCube through the installed add-on, waits for the installed
+Sends a 100 × 62.5 × 37.5 cm box named BridgeTestCube through the installed add-on, waits for the installed
 3D-Coat extension to confirm it, then waits for the return (in 3D-Coat, press
-File > Export To > CoatLinkBridge) and pulls it.
+CoatLink > Export with the test volume selected) and pulls only that return.
 
 Exit status: 0 = every check passed, 1 = the trip failed or timed out, 2 = not started
 (3D-Coat is closed, the installed build is not this checkout, or the exchange is in use).
@@ -14,11 +14,12 @@ The exchange is the real one, so nothing already waiting in it is removed or rep
 the run refuses to start instead.  Turn Auto receive off in any other open Blender, or
 that session takes the return first.
 
-With --origin the cube starts away from the origin and "Send to origin" is on.
+With --origin the box starts away from the origin and "Send to origin" is on.
 """
 
 import importlib.util
 import json
+import math
 import os
 import sys
 import time
@@ -31,9 +32,8 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 #: where the --origin run starts the cube: off the origin on all three axes, so a shift
 #: that did nothing and a shift applied twice both show up in the report
 HOME = (3.0, 2.0, 1.0)
-SIZE = 2.0
-#: voxelizing a cube moves its surface by a fraction of a voxel; a wrong unit is 100x
-TOLERANCE = 0.05 * SIZE
+SIZE = (1.0, 0.625, 0.375)  # distinct dimensions catch swapped axes
+TOLERANCE = 0.05 * max(SIZE)
 PICKUP_SECONDS = 120
 
 
@@ -75,57 +75,100 @@ def _near(actual, wanted, tolerance):
     return all(abs(a - b) <= tolerance for a, b in zip(actual, wanted))
 
 
-def _coat_build(receipts):
+def _coat_build(receipts, installed=None):
     """The ID the 3D-Coat half of this checkout reports once it is installed and loaded."""
     folder = os.path.join(REPO, "coat_side")
     spec = importlib.util.spec_from_file_location(
         "coatlink_install", os.path.join(folder, "CoatLinkInstall.py"))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return receipts.build_id(folder, module.SCRIPT_FILES)
+    return receipts.build_id(installed or folder, module.SCRIPT_FILES)
 
 
 def _wait(seconds, check, pause=1.0):
-    deadline = time.time() + seconds
+    deadline = time.monotonic() + seconds
     while True:
         value = check()
-        if value or time.time() >= deadline:
+        left = deadline - time.monotonic()
+        if value or left <= 0:
             return value
-        time.sleep(pause)
+        time.sleep(min(pause, left))
+
+
+def _check_host(applink, receipts, exchange, step):
+    processes = applink.coat_processes()
+    if not processes:
+        raise NotStarted("no running 3D-Coat process could be confirmed")
+    state = applink.coat_state()
+    if len(processes) != 1 or state.get("pid") not in processes:
+        raise NotStarted("use one 3D-Coat instance and press Detect in its panel")
+    source = state.get("source")
+    if not source or not os.path.isfile(source) or os.path.basename(source) != "CoatLinkLib.py":
+        raise NotStarted("cannot verify the installed 3D-Coat script location")
+    expected = _coat_build(receipts)
+    try:
+        installed = _coat_build(receipts, os.path.dirname(source))
+    except OSError as exc:
+        raise NotStarted("cannot read the installed 3D-Coat scripts") from exc
+    if state.get("build") != expected or installed != expected:
+        raise NotStarted("restart 3D-Coat with this checkout installed, then press Detect")
+    step("3D-Coat build", "%s, PID %d, menu %s" % (expected, state["pid"], state.get("menu")))
+    try:
+        age = time.time() - float(state["reported_at"])
+    except (KeyError, TypeError, ValueError):
+        age = math.inf
+    if not -1 <= age <= 120 or state.get("scene_check") != "empty":
+        raise NotStarted("press Detect in a new empty 3D-Coat scene immediately before running "
+                         "(scene check: %s)" % state.get("scene_check", "unavailable"))
+    if not state.get("exchange") or (os.path.normcase(os.path.realpath(state["exchange"]))
+                                    != os.path.normcase(os.path.realpath(exchange))):
+        raise NotStarted("Blender and 3D-Coat have different exchange folders")
+    from coatlink import bridge
+    if (not bridge.units_factor(state)[0] or not isinstance(state.get("swap_yz"), bool)
+            or not isinstance(state.get("scene_scale"), (float, int))
+            or not math.isfinite(state["scene_scale"]) or state["scene_scale"] <= 0):
+        raise NotStarted("3D-Coat did not confirm units and axes")
+    step("3D-Coat units", "%s x%s, swap Y/Z %s" % (
+        state["scene_units"], state["scene_scale"], state["swap_yz"]))
+
+
+def _check_idle(applink, receipts, roots):
+    busy = [path for path in applink.signal_files(roots) if os.path.lexists(path)]
+    for root in roots:
+        busy += [path for path in (applink.import_txt(root), applink.import_shim_path(root))
+                 if os.path.lexists(path)]
+        busy += receipts.pending(applink.app_folder(root))
+    if busy:
+        raise NotStarted("the exchange is in use, finish this first: " + ", ".join(busy))
 
 
 def preflight(step, exchange):
-    bpy.ops.preferences.addon_enable(module="coatlink")
-    import coatlink
+    if (not bpy.app.background or "--factory-startup" not in sys.argv
+            or bpy.data.filepath or bpy.data.is_dirty):
+        raise NotStarted("run from live_roundtrip.sh with a clean background Blender")
+    try:
+        bpy.ops.preferences.addon_enable(module="coatlink")
+        import coatlink
+    except (ImportError, RuntimeError) as exc:
+        raise NotStarted("the CoatLink add-on could not be enabled") from exc
     from coatlink import applink, receipts
 
     step("add-on version", ".".join(str(part) for part in coatlink.bl_info["version"]))
     loaded = receipts.build_id(os.path.dirname(coatlink.__file__))
     if loaded != receipts.build_id(os.path.join(REPO, "coatlink")):
         raise NotStarted("the installed Blender add-on (%s) is not this checkout" % loaded)
-    if applink.is_coat_running() is False:
-        raise NotStarted("3D-Coat is not running - start it, then run this again")
-    state = applink.coat_state()
-    if state.get("build") != _coat_build(receipts):
-        raise NotStarted("the running 3D-Coat extension (%s) is not this checkout - install it, "
-                         "restart 3D-Coat and press Detect in its panel" % state.get("build"))
-    step("3D-Coat units", "%s x%s, swap Y/Z %s" % (
-        state.get("scene_units"), state.get("scene_scale"), state.get("swap_yz")))
-
+    step("Blender build", loaded)
     exchange = exchange or applink.detect_exchange()
     if not os.path.isdir(exchange):
         raise NotStarted("no exchange folder: %s" % exchange)
     roots = applink.exchange_roots(exchange)
-    busy = [applink.import_txt(exchange)] + applink.signal_files(roots)
-    busy = [path for path in busy if os.path.isfile(path)]
-    busy += receipts.pending(applink.app_folder(exchange))
-    if busy:
-        raise NotStarted("the exchange is in use, finish or move this first: " + ", ".join(busy))
+    _check_host(applink, receipts, exchange, step)
+    _check_idle(applink, receipts, roots)
     return exchange, roots
 
 
 def trip(step, exchange, roots, timeout, origin):
-    from coatlink import applink, bridge, receipts
+    from coatlink import applink, bridge, receipts, geometry
 
     context = bpy.context
     prefs = context.preferences.addons["coatlink"].preferences
@@ -137,29 +180,44 @@ def trip(step, exchange, roots, timeout, origin):
     prefs.apply_modifiers = False
     prefs.send_origin = origin
 
-    bpy.ops.object.select_all(action="SELECT")
-    bpy.ops.object.delete()
-    bpy.ops.mesh.primitive_cube_add(size=SIZE, calc_uvs=True, location=HOME if origin else (0, 0, 0))
+    prefs.scope = "selected"
+    prefs.import_at_cursor = False
+    prefs.match_scale = prefs.replace_in_place = True
+    prefs.coat_scale, prefs.axis_mode = 0, "auto"
+    bpy.ops.object.select_all(action="DESELECT")
+    bpy.ops.mesh.primitive_cube_add(size=1, calc_uvs=True, location=HOME if origin else (0, 0, 0))
     cube = context.active_object
     cube.name = "BridgeTestCube"
+    cube.scale = SIZE
+    original = geometry.session_id(cube)
     home, size = _world_box(cube)
-    step("cube ready", "centre %s, size %s" % (home, size))
+    step("test box ready", "centre %s, size %s" % (home, size))
 
-    model = bridge.send(context)
+    _check_idle(applink, receipts, roots)
     sent_at = time.time()
+    model = bridge.send(context)
+    record = receipts.read_job(model)
+    if not record or len(record["objects"]) != 1:
+        raise Failed("no unique outbound source")
+    step("batch", record["id"])
     version = bridge.STATE["target"]["version"]
     step("sent", bridge.status(context))
     centre, sent_size = _file_box(model)
     step("in the sent file", "centre %s, size %s" % (centre, sent_size))
-    if origin and not _near(centre, (0, 0, 0), 1e-3):
-        raise Failed("Send to origin did not put the model on the file's origin")
+    if not _near(centre, (0, 0, 0), 1e-3):
+        raise Failed("the exported box was not at the file origin")
+    axes = (0, 1, 2) if record["swap"] else (0, 2, 1)
+    expected_size = [size[i] * record["scale"] for i in axes]
+    if not _near(sent_size, expected_size, max(record["scale"] * 1e-5, 1e-6)):
+        raise Failed("the exported box has the wrong scale or axes")
     job = applink.import_txt(exchange)
     if bridge.STATE["queued"]:
         raise Failed("the job was not published")
-    with open(job, "r", encoding="utf-8", errors="replace") as handle:
-        # the exact job file 3D-Coat is about to read: a failed trip needs it afterwards
-        step("import.txt content", " ; ".join(handle.read().splitlines()))
-
+    try:
+        with open(job, "r", encoding="utf-8", errors="replace") as handle:
+            step("import.txt content", " | ".join(handle.read().splitlines()))
+    except FileNotFoundError:
+        step("job", "already picked up")
     if not _wait(PICKUP_SECONDS, lambda: not os.path.isfile(job)):
         raise Failed("3D-Coat did not pick the job up within %d s" % PICKUP_SECONDS)
     receipt = _wait(PICKUP_SECONDS, lambda: receipts.received(model, "3dcoat", version))
@@ -168,34 +226,24 @@ def trip(step, exchange, roots, timeout, origin):
     step("3D-Coat confirmed", ", ".join(receipt["objects"]))
 
     step("waiting for the return",
-         "up to %d s - in 3D-Coat press File > Export To > %s" % (timeout, applink.APP_FOLDER))
-
-    def returned():
-        for signal in applink.signal_files(roots):
-            try:
-                if os.path.getmtime(signal) >= sent_at - 1.0:
-                    return signal
-            except OSError:
-                continue
-        return ""
-
-    signal = _wait(timeout, returned)
-    if not signal:
-        raise Failed("nothing came back within %d s" % timeout)
-    step("return announced", ", ".join(map(os.path.basename, applink.read_export_paths(signal))))
+         "up to %d s - select only the test volume and press CoatLink > Export" % timeout)
 
     before = set(bpy.data.objects.keys())
     backup = cube.data.as_pointer()
 
     def pulled():
-        for message in bridge.pull(context):
+        for message in bridge.pull(context, expected_job=record):
             step("pull", message)
-        return bridge.STATE["last_pull"] >= sent_at
-
-    if not _wait(60, pulled, pause=2.0):
-        raise Failed("the return was announced but never imported")
+        if bridge.STATE.get("last_error"):
+            raise Failed(bridge.STATE["last_error"])
+        snapshot = bridge.INBOX.last
+        return (bridge.STATE["last_pull"] >= sent_at and snapshot and snapshot.matches_job(record)
+                and receipts.received(snapshot.original, "blender", snapshot.version))
+    if not _wait(timeout, pulled, pause=1.0):
+        raise Failed("no confirmed return of the test batch within %d s" % timeout)
+    step("return confirmed", os.path.basename(bridge.INBOX.last.original))
     cube = bpy.data.objects.get("BridgeTestCube")
-    if cube is None:
+    if cube is None or geometry.session_id(cube) != original:
         raise Failed("the original object is gone")
     arrived = [bpy.data.objects[name] for name in bpy.data.objects.keys() if name not in before]
     if cube.data.as_pointer() != backup:
@@ -204,7 +252,14 @@ def trip(step, exchange, roots, timeout, origin):
         step("result", note)
     if len(arrived) != 1:
         raise Failed("expected one returned object, got %d" % len(arrived))
-    landed, landed_size = _world_box(arrived[0])
+    incoming = arrived[0]
+    if incoming != cube:
+        info = geometry.read(incoming, geometry.RESULT)
+        if info.get("owner") != record["objects"][0]["id"] or info.get("batch") != record["id"]:
+            raise Failed("return does not belong to the test object and batch")
+    elif not geometry.backup_available(cube) or geometry.read(cube).get("batch") != record["id"]:
+        raise Failed("missing verified in-place update")
+    landed, landed_size = _world_box(incoming)
     step("returned object", "%s, centre %s, size %s" % (arrived[0].name, landed, landed_size))
     if not _near(landed_size, size, TOLERANCE):
         raise Failed("the size changed: %s -> %s" % (size, landed_size))
@@ -222,9 +277,15 @@ def main():
 
     code = 1
     try:
+        try:
+            timeout = float(_arg("--timeout", "900"))
+        except ValueError:
+            timeout = 0
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise NotStarted("timeout must be positive and finite")
         exchange, roots = preflight(step, _arg("--exchange"))
         report["exchange"] = exchange
-        trip(step, exchange, roots, float(_arg("--timeout", "900")), origin)
+        trip(step, exchange, roots, timeout, origin)
         code = 0
         step("RESULT", "PASSED")
     except NotStarted as exc:
@@ -240,4 +301,5 @@ def main():
     return code
 
 
-sys.exit(main())
+if __name__ == "__main__":
+    sys.exit(main())

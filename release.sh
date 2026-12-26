@@ -11,7 +11,7 @@
 # 配置在 .version-bump.json：声明本仓的版本落点、CHANGELOG、打包命令、产物。
 #
 # 三条纪律：
-#   * 版本号的唯一真源是 git tag；本脚本把字面量投影到 tag 上，再由 verify.sh 断言相等。
+#   * 版本号以 CHANGELOG.md 首个版本标题为准。verify.sh 核对插件声明，发行时再打对应的 tag。
 #   * tag 一律 annotated（lightweight 会被 git describe 忽略，实测会退回旧版本）。
 #   * gh release create 必须带 --verify-tag，否则 gh 在 tag 不存在时会自己造一个 lightweight tag。
 set -uo pipefail

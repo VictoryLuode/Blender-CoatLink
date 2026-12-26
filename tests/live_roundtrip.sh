@@ -48,6 +48,11 @@ status=0
 
 echo
 echo "report: $REPORT"
-# Blender can exit 0 without running the script at all: no report is not a pass.
-if [ "$status" -eq 0 ] && [ ! -f "$REPORT" ]; then status=1; fi
-exit "$status"
+# Require agreement between the host exit and the fresh report. Some Blender
+# builds mask the script's exit code or return zero before it has run.
+if [ ! -f "$REPORT" ]; then exit 1; fi
+if grep -Eq '^[[:space:]]*"exit": 2[[:space:]]*$' "$REPORT"; then exit 2; fi
+if [ "$status" -eq 0 ] && grep -Eq '^[[:space:]]*"exit": 0[[:space:]]*$' "$REPORT"; then
+    exit 0
+fi
+exit 1

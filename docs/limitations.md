@@ -19,10 +19,8 @@ so.  The short version is on the [README](../README.md).
   Tree go out as one model** (the extraction's `all_selected` flag, documented in 3D-Coat's own
   `CoreAPI.h`); that path is unit-tested against the fake 3D-Coat only - whether the live build
   brings each selected node's **children** along as well is expected, not measured.
-  Version 0.2.2 changed the files, the records and the return rules, and has not been run live
-  at all.  `tests/live_roundtrip.sh` does it with 3D-Coat open and exits 0 only when the model
-  came back at the right size and place - until then, "works on a live pair" is an
-  expectation, not a fact.
+  The current transfer protocol still needs a native round trip. See the
+  [live test procedure](../README.md#native-round-trip) for the checks and exit codes.
 * **The `[vox]` import mode is asked for, not guaranteed.**  The mode line is written and
   3D-Coat's own log shows it being read, but on the build this was developed against the model
   still arrives in *surface* mode (`S` in the Sculpt Tree, `Volume.isSurface()` against
@@ -47,10 +45,11 @@ so.  The short version is on the [README](../README.md).
   waits until the file is unchanged between two checks, copies it, and checks it again before
   the scene is touched.  A program that pauses for several seconds in the middle of a write
   can still look finished.
-* **The selected-node export has not been through a live round trip.**  The API calls are the
-  documented ones (`Scene.current()`, `fromVolume`, `fromReducedVolume`, `Mesh.Write`), the OBJ
-  it produces is validated line by line, and everything that could go wrong has a test - but
-  grouping, positions and units after a real send still have to be confirmed.
+* **Native selected-node export still needs validation.** The offline tests exercise
+  the extraction and OBJ group checks against a simulated host. For large grouped
+  meshes the extension asks 3D-Coat for face lists one group at a time. If those
+  lists are unavailable, the per-face fallback checks at most two million faces.
+  Export the nodes separately if the host cannot verify their groups.
 * **The reduction percentage is not verified end to end.**  The panel writes the same slider
   3D-Coat's own scripts write, and that field belongs to the "decimate to Retopo" flow in
   3D-Coat's sources; whether every AppLink export path honours it is untested.  The panel calls

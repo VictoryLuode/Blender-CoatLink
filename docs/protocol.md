@@ -22,7 +22,7 @@ Documents/AppLinks/3D-Coat/Exchange/     <- the job file goes here (3D-Coat poll
     import.py                                the file 3D-Coat runs itself after an import: runs the script above
     import.py.ran                            and the note that it got that far
 
-Documents/3DCoat/Exchange/               <- 3D-Coat's own root: watched, never written to
+Documents/3DCoat/Exchange/               <- secondary root checked for older returns
     CoatLinkBridge/                     a return from an older session can still be sitting here
 ```
 
@@ -36,31 +36,37 @@ different rows is the thing being fixed.  The old folder is left in place with i
 `export.txt` written before the rename still names a model that is still there, and it is still
 read as ours.
 
-Both halves put `Documents/AppLinks/3D-Coat/Exchange` first (the Blender add-on in
-`applink._candidate_exchange_folders`, the 3D-Coat script in `CoatLinkLib.candidate_roots`), and that
-is measured, not preferred: 3D-Coat's engine picks a job file up **only** from that root - a job left
-in `Documents/3DCoat/Exchange` sat untouched for two minutes.  With one shared primary a return lands
-in the same folder the send used.  When the two sides
-disagreed, a trip left half its files in each folder and the untouched half looked like "3D-Coat never
-exported".
+On Windows the preferred root is `AppLinks/3D-Coat/Exchange` under the system
+Documents folder. macOS checks the same path under the user's home directory first.
+On the Windows build tested, a job left in `Documents/3DCoat/Exchange` was still
+waiting after two minutes. Blender also watches secondary roots for old returns.
+Use **Detect** in each application to compare the current paths.
 
 ### One trip
 
 1. Blender exports copies of the objects to `bridge_send_<id>.obj`, writes the record, then
    the `.pending` note.
-2. When `import.txt` is free, the oldest pending send becomes the job.  Its second line names
-   `bridge_back_<id>.obj`, the name 3D-Coat is asked to return this trip under.  An
-   occupied `import.txt`, or an `import.py` CoatLink did not write, makes the send wait.
+2. The oldest pending send waits for both `import.txt` and `import.py` to be free. The
+   publisher checks the model, reserves the callback and publishes `import.txt` last.
+   Line two requests `bridge_back_<id>.obj`. An explicit takeover preserves the old job,
+   callback and helper under `paused-<id>`. If publication fails, CoatLink restores those
+   files when the slots are free. A competing job keeps its place and the backup stays on disk.
 3. The 3D-Coat extension imports the job, puts the source record on each new leaf node and
    writes a receipt for that exact content.
-4. A return is announced in `export.txt`.  Blender waits for the file to stop changing, copies
+4. The panel announces the return in `export.txt` or a per-model `.ready` file if that
+   slot is occupied. Blender waits for the file to stop changing, copies
    it, imports the copy, checks it, and only then changes the scene.  Then it writes its
    receipt and removes the notification, unless the notification has changed meanwhile.
 
-A record is matched by content hash, so a file that was rewritten is a new version even at the
-same size and time.  A receipt that cannot be written keeps the notification: the next Import
-writes the receipt first and does not import the model again.  Models from builds before
-0.2.2, or from another exporter in our folder, have no record and are imported as new objects.
+The receiver checks the model and its records again before committing mesh updates.
+Changing the source record or material library during import leaves the notification queued.
+An immutable batch mirrored into another root retains its identity when the timestamp changes.
+A reused legacy filename is checked by timestamp, size and content digest.
+
+When receipt writing fails, Blender persists a pending confirmation in its history.
+Manual Import in 3D-Coat retries the confirmation while all imported nodes remain
+in the same session. A partial set stays pending. Restore the missing nodes or remove
+the rest of that batch before retrying. Starting a new scene clears the temporary handles.
 
 ### Shaders
 
@@ -79,9 +85,10 @@ second flag set when more than one node is selected) - so nothing else in the sc
 by accident.
 
 The file's groups are the objects.  A group with no faces is left out of the file.  A group with
-faces is always kept, whatever its name.  Every face is counted against the object the mesh says
-it belongs to (`Mesh.getFaceObject`), and the export is refused if a group lost or gained faces,
-or if two nodes share one name, rather than handed over with objects nobody can tell apart.
+faces is always kept, whatever its name.  CoatLink checks the exported face counts against 3D-Coat's group assignments.
+For large multi-group meshes it first asks the host for each group's list of faces.
+If those counts are unavailable, the fallback checks individual faces up to a limit
+of two million. Unverified counts or duplicate object names stop the export.
 
 Both sides also keep **one log and one state file**, in 3D-Coat's own data folder
 (`Documents/3DCoat/CoatLink.log` and `CoatLink.json`): the log is what the 3D-Coat panel
@@ -93,16 +100,11 @@ leaves the other side reading a stale axis/unit record, which is exactly what th
 
 ## What the two sides quietly handle for you
 
-* **Units.**  3D-Coat's scene unit is read from its own state file (`Scene.GetSceneUnits()`:
-  centimetres on a default install) and applied on the way out, divided back on the way in, so
-  2 m in Blender is 2 m in 3D-Coat.  The factor used is stored with the trip and undone on the
-  way back, so changing units in between, or resizing on purpose, is safe.  `Export scale` forces a
-  factor;
-  0 means auto.  A machine can have an older 3D-Coat data folder beside the current one, so the
-  **newest** state file is the one read: the running half rewrites its own on every action, and a
-  stale file is a scene that is no longer there.  When nothing has reported the units yet, no
-  conversion is applied and the status line says `units unknown` - a silent 1:1 is how a model
-  arrives a hundred times out.
+* **Units and axes.** Each linked node records the scale and axis convention used when
+  it left Blender. For a combined return, Blender converts each linked part independently.
+  Turning off `Match scale on import` uses the current scale. A deliberate resize is retained.
+  `Export scale` at zero uses the scene unit and scale reported by 3D-Coat. Without a unit
+  report, the fallback is 1 and the status asks for Detect.
 * **Encoding.**  The files 3D-Coat writes (`export.txt`, the OBJ it hands back) are read in
   whatever encoding they turn out to be in - UTF-8, UTF-16 with or without a byte-order mark, or
   the machine's own code page - worked out from the bytes rather than assumed.  It matters twice
@@ -132,13 +134,13 @@ leaves the other side reading a stale axis/unit record, which is exactly what th
   name, checks that its children are the objects that were sent, moves them to the sculpt root
   and removes the empty wrapper.  If anything does not match, the tree is left as 3D-Coat
   imported it.  Running the step twice does nothing the second time.
-* **Selection, not the scene.**  `Export` covers the selected nodes and their children, so sculpting in progress cannot leak into Blender,
-  and a return that loses its object groups is refused rather than merged.  When the sculpt tree's
-  own selection is what drove the send, the status line names how many nodes went; if 3D-Coat's
-  extraction merges them into a single object, it says that too - a merged model and a send that
-  lost objects look identical otherwise.* **Names.**  Objects keep their names in both directions.  They are matched by the source
-  record, not by name, so a renamed object is still found and an unrelated object with the
-  same name is never overwritten.
+* **Selection.** The default export covers the selected nodes and their children.
+  The extension checks the names and face counts written by the OBJ exporter against
+  the extracted mesh. It skips empty wrappers and preserves every face-bearing group.
+  If the native extraction itself merged the selected nodes, the panel reports the merge.
+* **Names.** Source records let Blender find a renamed object. A name by itself cannot
+  authorize a replacement. Several volumes from one send claiming the same object
+  leave the link ambiguous.
 * **Receipts.**  Both sides write down what they imported, so the status line can say
   "3D-Coat received …".  When the job file disappears without a receipt, it says
   "Job picked up, receipt unconfirmed" instead.

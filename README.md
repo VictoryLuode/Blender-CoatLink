@@ -1,24 +1,19 @@
 
 # <img src="docs/brand/coatlink.svg" width="56" alt=""> CoatLink
 
-**A small, predictable two-way model bridge between Blender and 3D-Coat.** Models only: no
-baking, no texture nodes, no scene surgery.
-<img width="1280" height="640" alt="coatlink-social-1280x640" src="https://github.com/user-attachments/assets/e6fbd0d4-d4b8-4a5a-81f6-817fa5ed7119" />
-<img src="docs/images/blender-menu.png" width="300" alt="The CoatLink menu, opened from the single CoatLink button in Blender's top bar">
-<img src="docs/images/3dcoat-panel.jpg" width="620" alt="The CoatLink panel in 3D-Coat: export range, Export/Import, Selected To Voxel, export options, setup and status">
+**Send meshes between Blender and 3D-Coat.** CoatLink tracks the source of each object.
+If you edit a mesh while it is away, its return arrives as a separate copy for review.
 
-<sub>The CoatLink menu in Blender's top bar &nbsp;·&nbsp; the CoatLink panel in 3D-Coat.  The
-screenshots show an earlier version, so some labels differ.</sub>
+<img src="docs/images/blender-menu.png" width="100%" alt="Blender's CoatLink menu showing two selected parts, one in-place update and one returned copy awaiting review">
 
-* one **CoatLink** button in Blender's top bar and one panel in 3D-Coat - both carry the same
-  sections in the same order with the same words
-* `Export` / `Import` in both directions.  A return updates the object it came from only when
-  that is safe, and arrives as a separate object when it is not
-* units and axes are read from 3D-Coat itself, so 2 m in Blender is 2 m in 3D-Coat
-* optional `Send to origin`: hand the model to 3D-Coat's world origin instead of from where it
-  sits in the scene - and take it back to the same place when it returns
-* optional voxel remesh on send (over the exported copy only), and `Selected To Voxel` in
-  3D-Coat for the nodes selected in the Sculpt Tree
+In this Blender example a simulated return updated the bearing bracket. The bushing had
+been edited after export, so **Review copies** selects its return and leaves the edit intact.
+The manual scale shown is specific to this example. Leave **Export scale** at zero for automatic units.
+
+- Both panels start with **Export** and **Import**. See the [menu guide](docs/menus.md) for the controls in each application.
+- Each linked part carries its own units and axes, even when one return combines several sends.
+- **Send to origin** shifts the exported copies as a group. **Remesh on send** is optional for sculpt modes.
+- CoatLink transfers geometry. Baking, texture nodes and scene layout are outside its scope.
 
 ## Install
 
@@ -32,8 +27,8 @@ screenshots show an earlier version, so some labels differ.</sub>
 *Upgrading from an older build?*  Everything used to be called `CoatBridge` / `coat_bridge`:
 the add-on's folder, the 3D-Coat scripts folder, the exchange folder, the log, and the tool
 and menu ids.  Both sides clean up after themselves — `install.sh` / `install.ps1` move
-the old `coat_bridge` add-on folder out of Blender's way, and the 3D-Coat installer (or the
-extension itself, the next time 3D-Coat starts) moves `Scripts\CoatBridge` to
+the old `coat_bridge` add-on folder out of Blender's way, and at startup the 3D-Coat
+extension moves `Scripts\CoatBridge` to
 `CoatBridge.removed` and deletes the old menu files — so the only
 thing left to do is enable **CoatLink** once and press **Detect**.  Links between your
 objects and the models they came from survive; the add-on's own settings go back to their
@@ -66,12 +61,9 @@ Both sides look for `~/AppLinks/3D-Coat/Exchange` first.
 
 ### Windows installation from a checkout
 
-Prefer a command, or working from a checkout?  `install.cmd`, `./install.sh`
-(git-bash/MSYS/WSL) and `.\install.ps1` (PowerShell, both halves) run the same installer and put
-the 3D-Coat half exactly where the package would.  Both folders are worked out on the spot,
-wherever 3D-Coat is: the program folder from the uninstall entries Windows keeps, the data folder
-by following **your** Documents folder - which is where it is *not* once Documents is redirected to
-OneDrive.  3D-Coat from a folder of your own, on any drive, works too.
+Run `./install.sh` in Git Bash or `.\install.ps1` in PowerShell to install both halves.
+`install.cmd` installs the 3D-Coat extension by default. The installer follows the system
+Documents folder, including redirected locations such as OneDrive.
 
 If Windows refuses to run scripts, start the PowerShell one explicitly - normal and safe for a
 script you just downloaded and read:
@@ -100,29 +92,29 @@ Copying the files by hand and explicit install paths:
    the exported copy; the scene, the names and your own modifiers stay as they are.
 2. **`Export`**.  If 3D-Coat is not running, the job waits in the exchange folder until it is -
    `Start 3D-Coat` is right there in the menu.
-3. Work in 3D-Coat, then **`File > Export To > CoatLinkBridge`** (or `Bring object back`).
-   With **Auto receive** on, the model is imported within a few seconds.  With **Replace in
-   place** on (the default) it updates the object it came from, keeping its origin, UVs,
-   materials and children, as long as that object is unchanged since the send and the topology
-   is the same.  After sculpting, the topology usually differs: the return then arrives as a
-   separate object and Status says why.  `Apply return to active…` puts it on a mesh you
-   choose, and `Restore previous mesh` undoes an update.  **Shaders as materials** (also on by
-   default) gives each returning object a material named after the 3D-Coat shader it was sent
-   with - a sculpt shader is display shading that 3D-Coat's exporters never write, so the
-   assignment is carried beside the model instead.  Where the shader library holds two presets
-   of one name the material is named after the preset's place in it (`Metal/Gold2`), so the two
-   never end up as one material.  The values come from the shader preset
-   itself: its base colour and metallic come over, so a returned material already reads as
-   the shader it stood for.  The texture that gives the shader its fine look does not
-   travel, so what 3D-Coat shows on screen is approximated, not reproduced.
+3. Work in 3D-Coat, select the volumes you want to return and press **Export** in its
+   CoatLink panel. **File > Export To > CoatLinkBridge** is also available. A return that
+   lacks a matching source record always arrives as a separate object.
+4. In Blender, **Auto receive** picks up completed returns. With **Replace in place** enabled,
+   matching topology and an unchanged source allow a vertex update that preserves the origin,
+   UVs, material slots and children. **Restore previous mesh** reverses the last update.
+5. For a changed or uncertain match, the number beside **CoatLink** counts copies awaiting review.
+   Open **Status** and press **Review copies** to select them. **Keep as copies** dismisses
+   the visible copies without deleting anything. To replace a mesh explicitly, select one
+   return and make the destination active, then choose **Apply return to active…**.
+   The confirmation lists both objects. This replaces the whole mesh and unlinks the target.
+
+**Shaders as materials** can give new objects a simple material based on a sculpt shader's
+preset. This approximates its colour and metallic values. Existing user materials stay intact.
 
 From the 3D-Coat side, `Export` hands over **the nodes selected in the Sculpt Tree plus their
 children** - one node or several.  `Export range: Visible objects` uses 3D-Coat's own export
 instead.  Both send geometry only, no textures.  `Selected To Voxel` converts the selected
 nodes and their children by pressing 3D-Coat's own S/V badge, and accepts the dialog for you.
 
-The menu's four sections - `Export options`, `Import options`, `Setup`, `Status` - are fold-out headers,
-the way Blender's own popovers group things.  `Setup` starts folded, everything else open.
+Blender groups the controls under **Export options**, **Import options**, **Setup** and
+**Status**. Setup starts folded. If the menu stays open during a transfer, click the refresh
+icon beside **Copy details** to see the latest result.
 
 What every entry does, on both sides: [docs/menus.md](docs/menus.md).
 
@@ -132,7 +124,8 @@ One exchange folder, one file layout, one vocabulary:
 
 ```
 <3D-Coat exchange root>/
-    import.txt                 the job: what to load, where to return, how to open it
+    import.txt                 the current job, published after the model and callback are ready
+    import.py                  callback for this job only
     CoatLinkBridge/            our folder - everything else lives in here
         run.txt                empty marker: makes the folder a File > Export To target
         bridge_send_<id>.obj   one model per send, with a .coatlink.json record beside it
@@ -140,7 +133,7 @@ One exchange folder, one file layout, one vocabulary:
         bridge_return_<id>.obj a model exported from the 3D-Coat panel
         export.txt             written by 3D-Coat when it hands a model back
         pull-history.json      what was already imported, so a restart does not repeat it
-    CoatLink_AfterImport.py    run after the import: drops 3D-Coat's wrapper node
+    CoatLink_AfterImport.py    checks the batch before removing an empty import wrapper
 ```
 
 The export target is `CoatLinkBridge`, deliberately **not** the add-on's own name: 3D-Coat's
@@ -176,9 +169,8 @@ so:
   reading that line, but on the build this was developed against the model still arrives in
   *surface* mode (S in the Sculpt Tree).  `Selected To Voxel` in the panel is the reliable route; the
   cause has not been identified.
-* **No live round trip has been run on this release.**  Both suites run headless against a
-  stand-in host; `tests/live_roundtrip.sh` runs a real one and only exits 0 when the model
-  came back at the right size and place.
+* **A native round trip remains unverified for this build.** The automated suites use a real
+  background Blender and a simulated 3D-Coat API. The live test below checks both hosts.
 * **The reduction percentage is an estimate**, and `Selected To Voxel` accepts the conversion
   dialog's defaults - so one object cannot be skipped mid-run.
 * **The tool buttons have no icon of their own**: a button icon has to be written into
@@ -194,17 +186,30 @@ The full list, including what is deliberately not shipped:
 tests/run_tests.sh                                   # Blender side, headless
 coat_side/tests/run_tests.sh                         # 3D-Coat side, stand-in host
 tests/test_coat_export.sh path/to/real-export.obj     # the return leg on a file 3D-Coat wrote
-tests/live_roundtrip.sh 900                           # the real thing: 3D-Coat open, this build installed
-./verify.sh                                           # versions, syntax, both suites, packaging
+tests/live_roundtrip.sh 900                           # native pair, follow the preparation below
+./verify.sh                                           # versions, syntax, both suites, committed packages
 ```
 
-No 3D-Coat and no Blender GUI are needed for the suites: the Blender tests drive throwaway
-script and exchange folders, and the 3D-Coat tests run against a stand-in `coat` module on
-3D-Coat's own Python.  The scripts pick the newest Blender build and 3D-Coat's bundled Python
-themselves; `BLENDER=`, `COAT_PYTHON=` and `COAT_DIR=` override.
+The offline suites use temporary user profiles and exchange folders. The scripts locate
+Blender and the Python bundled with 3D-Coat. Set `BLENDER` or `COAT_PYTHON` to
+override detection. `verify.sh` tests the checkout and builds both packages from the
+latest **commit** in a temporary directory. It checks each archived script against Git
+without replacing existing packages. Run `bash package.sh` after committing to keep the
+verified pair under `dist/`, or `bash package.sh --check` to check the packages alone.
 
-Both runners end with an `ALL … TESTS PASSED` line and a non-zero exit status when anything
-fails.  Neither replaces a live round trip.
+### Native round trip
+
+Install both halves from the same checkout. Save any work first. Use one 3D-Coat instance
+with a **new empty scene**, finish any queued transfers and turn off Auto receive in other
+Blender sessions. Press **Detect** in 3D-Coat, then run `bash tests/live_roundtrip.sh 900`
+within two minutes. The script starts a factory Blender in the background. When prompted,
+select only the test box in the Sculpt Tree and press **Export** in the CoatLink panel.
+Repeat with `--origin` and a fresh empty scene to check the displaced origin.
+
+The script checks the source and batch, both receipts, the dimensions of a 100 × 62.5 × 37.5 cm
+box, and its final position. It prints the location of a JSON report. Exit 0 means the trip
+passed, 1 means a failure or timeout, and 2 means the test could not start. The scene probe
+can identify existing geometry and saved projects. It cannot check every kind of unsaved work.
 
 ## License
 

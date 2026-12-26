@@ -1,20 +1,15 @@
 # The two menus, entry by entry
 
-Both halves are deliberate mirrors of each other: the same sections, in the same order, with
-the same words.  Both open with the two action buttons - whatever the panel was opened for,
-the thing the add-on exists for is the first row - and the options that shape those buttons
-follow under **Export options**, export range first.  Switches share a line with switches, and
-anything with a droplist keeps a whole line so its text is not cut off.
+Both menus start with **Export** and **Import**. The sections below them use the same order.
+Blender opens a popover from the top bar. In 3D-Coat, choose **Scripts > CoatLink**
+or the CoatLink button in the Sculpt or Paint room.
 
-| | Blender | 3D-Coat |
+| Section | Blender | 3D-Coat |
 | --- | --- | --- |
-| Where | one **CoatLink** button in the top bar - the bar holds nothing else | three buttons at the end of the room tool list (Voxels / Paint) |
-| The menu | the popover inside that button | the panel opened from the tool strip |
-| Actions | the opening row: `Export`, `Import` | the opening row: `Export`, `Import` |
-| Options | under **Export options**: `Export range`, `Import as` (voxel by default), `Send to origin`, `Remesh on send`, `Auto`, `Voxel size`, `Adaptivity`, `Resolution`, then what will be sent | the same export-range droplist first, then the reduction percentage - nothing else, because this half hands out what the scene already holds, so where the model lands is the sending side's business |
-| Import | under **Import options**: `Auto receive`, `Without materials`, `Replace in place`, `Shaders as materials`, `Import at cursor` | under **Import options**: `Replace in place` (manual imports only), `Selected To Voxel`. No shader-to-material conversion on this side |
-| Below that | under **Setup**: `Axis`, `Export scale (0 = auto)`, `Match scale on import`, `Modifiers`, `Skip dialogs`, `Detect`, `Open folder`, `Start 3D-Coat`, `Force re-read`, `Unlink selected`, and `Take over queue…` while a send is waiting.  Under **Status**: the readout, the actions for a return that needs a decision, `Copy details`, `Copy full details` | under **Setup**: `Detect`, `Open folder`, `Start Blender`, `Remove tool buttons`.  Under **Status**: size, face count, voxel-or-surface, `Refresh statistics`, `Copy details`, `Copy full details`, and the queue line |
-| Source | `coatlink/` - Blender add-on, 10 files | `coat_side/` - 9 files, plus the tool-button XML the extension writes itself |
+| Export options | Export range, Import as, Send to origin, Remesh on send, export preview | Export type, Export range for sculpt objects, Reduction percent |
+| Import options | Auto receive, Without materials, Replace in place, Shaders as materials, Import at cursor | Replace in place for manual imports, Selected To Voxel |
+| Setup | Units, axes, modifiers, Detect, Open folder, Start 3D-Coat, Force re-read, Take over queue, Unlink selected | Detect, Open folder, Start Blender, Remove tool buttons |
+| Status | Transfer results, review and restore actions, refresh and diagnostic details | Object statistics, surface or voxel state, last action and diagnostic details |
 
 The tool-strip buttons keep their longer labels (`Export to Blender`, `Import from Blender`)
 because there they stand on their own, outside any menu; the panel's buttons say `Export` and
@@ -26,18 +21,10 @@ Autoexport panel uses: `Name,[min,max]` is a number field, `Name,[#a|#b]` a drop
 a checkbox.  Controls are labelled through 3D-Coat's own translation table, so the panel
 reads `Export range`, `Reduction percent` rather than the identifiers the code uses.
 
-Nothing on the panel explains a control in fine print: the labels say what they do, and the
-words and the order of the sections are what make the two halves read as one product.  What
-this side has to say about the objects themselves - size, face count, voxel-or-surface, how
-much of the tree is still surface - is drawn in **Status**, next to the last action.
-`Copy details` carries all of it without local paths; `Copy full details` includes them.
-
-The Blender menu groups those same sections as **fold-out headers** (Blender's own popovers
-do it this way): a small header per section, and the body drawn only while it is open.
-`Export options`, `Import options` and `Status` start open and `Setup` starts folded - folding is for
-putting a long tail away, never for the readout an error has to stay visible in. 3D-Coat's
-panel format has no fold, so that side stays one page with the same headings in the same
-order; folding is not what makes them the same, the words and the order are.
+In Blender, **Export options**, **Import options** and **Status** start open.
+**Setup** starts folded. The number next to **CoatLink** in the top bar counts copies
+awaiting review across the file. If the menu stayed open during a transfer, use
+**Refresh status** to see the latest result. In 3D-Coat, all four sections are visible.
 
 ## Blender menu, entry by entry
 
@@ -46,8 +33,8 @@ order; folding is not what makes them the same, the words and the order are.
 | Export / Import | The opening row: export the selection and queue it / take a returned model now |
 | Export range | `Selected objects` (default) or `Visible objects` |
 | Lines under Export options | How many meshes will be sent, the active one's size, the unit conversion and where it came from, and whether the export is remeshed |
-| Import as | How 3D-Coat opens the mesh (`[vox]` by default, plus `[ppp]`, `[uv]`, `[autopo]`, …) |
-| Send to origin | Off by default: send the model to 3D-Coat's world origin instead of from where it sits here.  The active object's own origin becomes `0,0,0`, the rest of the selection keeps its offset from it, and a model that comes back still lands where it was sent from |
+| Import as | Requests a mode. The default Sculpt Object sends `[vox]`. The tested 3D-Coat build still imports a surface. Check Status in 3D-Coat. |
+| Send to origin | Off by default: send the model to 3D-Coat's world origin instead of from where it sits here.  The active object's origin moves to `0,0,0` in the exported file. Other parts keep their offsets. Blender restores the shift for a matching source with Replace in place enabled |
 | Remesh on send | Off by default.  Voxel-remesh the exported copy only.  Available for the sculpt modes; UV, retopo and reference exports keep their topology |
 | Auto / Voxel size / Adaptivity / Resolution | `Auto` sizes voxels per object from its world size, at 32, 64 or 128 across (`Resolution`).  With it off, `Voxel size` applies |
 | Auto receive | Watch the exchange folder every 2 s; off = manual **Import** only |
@@ -65,7 +52,8 @@ order; folding is not what makes them the same, the words and the order are.
 | Force re-read | Import the last return of this Blender session again, from the copy CoatLink kept |
 | Take over queue… | Shown while a send waits behind another job.  Moves that job to a `paused-` folder and publishes yours |
 | Unlink selected | Stop tracking, so the next pull becomes a new object |
-| Review copies / Keep as copies | Shown when a return was kept separate: select those objects, or accept them as they are |
+| Refresh status | The refresh icon next to Copy details updates the open menu after automatic receipt. It does not import anything. |
+| Review copies / Keep as copies | Select pending copies in the current view, or dismiss those visible copies while keeping the meshes. Unresolved copies survive later transfers and saving and reopening the file. |
 | Apply return to active… | Shown with one return and one plain mesh selected: put the return's mesh on the active object and unlink it |
 | Restore previous mesh | Swap back the mesh an update replaced, and unlink the object |
 | Copy details / Copy full details | Status and diagnostics to the clipboard, without or with local paths |
@@ -75,12 +63,13 @@ order; folding is not what makes them the same, the words and the order are.
 | Entry | Meaning |
 | --- | --- |
 | Export / Import | The opening row: hand a model to Blender / import the model Blender queued |
+| Export type | `sculpt object` or `paint object`. Both send geometry only |
 | Export range | `Selected objects` = the nodes selected in the Sculpt Tree plus their children; `Visible objects` = 3D-Coat's own export |
+| Replace in place | Applies only to the panel’s manual Import. Automatic AppLink callbacks always keep existing sculpt nodes. |
 | Selected To Voxel | Convert the selected volumes (and their children) to voxels, using 3D-Coat's own S/V badge.  With nothing selected the current node stands in and the status line says so |
 | Reduction percent | 0 to 99, removed, not kept; 0 hands the choice back to 3D-Coat's dialog |
-| Export type | `sculpt object` or `paint object`.  Both send geometry only |
 | Detect / Open folder / Start Blender | Exchange folder and Blender lookup |
-| Remove tool buttons | Takes the runtime menu and tool entries back out |
+| Remove tool buttons | Removes the room button XML. A custom layout is backed up beside the file. Open Scripts > CoatLink to recreate the default buttons. |
 | Refresh statistics | Read size, face count and voxel state again |
 | Copy details / Copy full details | Status and statistics to the clipboard, without or with local paths |
 
