@@ -471,6 +471,7 @@ def main():
     # Each simple send below simulates 3D-Coat picking up the previous job.
     # Queue contention is covered separately in test_transfer_batches.py.
     from coatlink import receipts
+    prefs.coat_scale = 1.0
     out_path = ""
     def send_cycle(context):
         nonlocal out_path
@@ -1666,16 +1667,18 @@ def main():
           bpy.context.view_layer.objects.active is room_b,
           bpy.context.view_layer.objects.active)
     prefs.scope = was_scope
-    # With nothing reported about the other end's units, no conversion is applied - and a
-    # silent 1:1 is how a model arrives 100x out.  The status line has to say so.
     was_dirs = applink.coat_data_dirs
     applink.coat_data_dirs = lambda: []
     try:
-        send_cycle(bpy.context)
-        said = bridge.STATE.get("message", "")
+        try:
+            send_cycle(bpy.context)
+        except RuntimeError as exc:
+            said = str(exc)
+        else:
+            said = ""
     finally:
         applink.coat_data_dirs = was_dirs
-    check("a send that cannot know the units says so", "units unknown" in said, said)
+    check("unknown units stop an automatic send", "Export scale" in said, said)
     for item in (room_a, room_b):
         bpy.data.objects.remove(item, do_unlink=True)
 

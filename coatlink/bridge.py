@@ -280,6 +280,13 @@ def refresh_diagnostics(context, *, full=False):
     lines.append("Units: %s x%s, swap Y/Z: %s" % (
         info.get("scene_units") or "unknown", info.get("scene_scale"), info.get("swap_yz")))
     lines.append("Reported: " + updated)
+    source = info.get("source")
+    if isinstance(source, str) and os.path.isabs(source):
+        script = os.path.join(os.path.dirname(source), "CoatLink_Setup.py")
+    else:
+        script = "UserPrefs/Scripts/cExtensions/CoatLink/CoatLink_Setup.py"
+    lines.append("Scripts > Run Script: " + script)
+    lines.append("Blender log: " + applink.shared_log_path())
     if full:
         from . import bl_info
         build = receipts.build_id(os.path.dirname(__file__))
@@ -386,15 +393,16 @@ UNITS_PER_METRE = {
 def units_factor(info=None):
     state = applink.coat_state() if info is None else info
     units = str(state.get("scene_units") or "").strip().upper()
-    factor = UNITS_PER_METRE.get(units)
+    factor = UNITS_PER_METRE.get(units.replace("METRE", "METER"))
     if factor is None:
         return None, "3D-Coat has not reported its units yet (%s)" % (units or "nothing")
     try:
         scene_scale = float(state.get("scene_scale"))
-    except (TypeError, ValueError):
-        scene_scale = 1.0
-    if not math.isfinite(scene_scale) or scene_scale <= 0:
-        scene_scale = 1.0
+    except (TypeError, ValueError, OverflowError):
+        scene_scale = 0.0
+    if (isinstance(state.get("scene_scale"), bool) or not math.isfinite(scene_scale * factor)
+            or scene_scale <= 0):
+        return None, "Invalid 3D-Coat scene scale"
     return factor * scene_scale, "3D-Coat units=%s" % units
 
 
@@ -464,14 +472,24 @@ def send(context):
         active = objects[0]
     if not transfer.ensure_module(SEND_FORMAT):
         raise RuntimeError(transfer.missing_reason(SEND_FORMAT) or "OBJ unavailable")
-    for root in roots:
-        applink.ensure_app_folder(root)
     context.view_layer.update()
     units = applink.coat_state()
     STATE["coat"] = units
+    if not p.coat_scale:
+        peer = units.get("exchange")
+        if peer and (not isinstance(peer, str) or
+                     os.path.normcase(os.path.realpath(primary)) != os.path.normcase(os.path.realpath(peer))):
+            raise RuntimeError("Different exchange folders. Check Detect and Setup > Export scale.")
+        factor, reason = units_factor(units)
+        if factor is None:
+            raise RuntimeError("Check Setup > Export scale or run CoatLink_Setup.py in 3D-Coat. " + reason)
     scale, source = transfer_scale(context, info=units)
+    if not math.isfinite(scale) or scale <= 0:
+        raise RuntimeError("Check Setup > Export scale")
     swap = (units.get("swap_yz") if p.axis_mode == "auto"
             else axis_swap(context, p, SEND_FORMAT))
+    for root in roots:
+        applink.ensure_app_folder(root)
     job = geometry.job(context, objects, active, p, scale, swap, units)
     job["time"] = time.time()
     folder = applink.app_folder(primary)
@@ -484,6 +502,8 @@ def send(context):
     try:
         with geometry.export_copies(context, objects, job, p) as copies:
             dropped = transfer.export_model(path, SEND_FORMAT, copies, geometry.remeshing(p), overrides)
+            if "global_scale" in dropped and scale != 1:
+                raise RuntimeError("OBJ exporter cannot apply Export scale")
             geometry.label_export(path, copies, job)
         inspected = receipts.stamp(path)
         job["version"] = receipts.fingerprint(path)
@@ -519,14 +539,11 @@ def send(context):
         published = ""
     STATE["queued"] = published != path
     where = ["x%s (%s)" % (_trim(scale), source)]
-    unknown = not p.coat_scale and units_factor(units)[0] is None
     try:
         stale = bool(units) and time.time() - float(units.get("reported_at") or 0) > 3600
     except (ValueError, TypeError, OverflowError):
         stale = True
-    if unknown:
-        where.append("units unknown - open CoatLink in 3D-Coat")
-    elif stale:
+    if stale and not p.coat_scale:
         where.append("unit report may be stale - press Detect")
     if swap is not None:
         where.append("swap Y/Z" if swap else "Y up")
@@ -542,9 +559,7 @@ def send(context):
     # Keep the complete transfer record for diagnostics, including the active
     # object, while the menu gives priority to actionable warnings.
     brief = "Queued behind another job" if STATE["queued"] else "Sent · Waiting for 3D-Coat"
-    if unknown:
-        brief += ". Open CoatLink in 3D-Coat to check units."
-    elif stale:
+    if stale and not p.coat_scale:
         brief += ". Unit report may be stale. Press Detect."
     STATE["panel_message"] = brief
     _log("sent %s: %s" % (os.path.basename(path), note))
@@ -885,6 +900,8 @@ def _import_and_link(context, path, snapshot=None, replay=False):
     changes = geometry.Changes()
     try:
         imported, dropped = transfer.import_model(snapshot.path, fmt, overrides)
+        if "global_scale" in dropped and factor != 1 and fmt not in SELF_DESCRIBING_AXES:
+            raise RuntimeError("Importer cannot reverse the transfer scale")
         if dropped:
             _log("dropped import options: " + ", ".join(dropped))
         arriving = []

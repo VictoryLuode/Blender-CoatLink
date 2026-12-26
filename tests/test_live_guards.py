@@ -68,6 +68,7 @@ failure_cases = {
 }
 for scenario in ("normal", "origin", *failure_cases):
     f.reset()
+    host["exchange"] = str(f.root)
     old = f.cube("Existing")
     steps = []
     acknowledge = receipts.acknowledge

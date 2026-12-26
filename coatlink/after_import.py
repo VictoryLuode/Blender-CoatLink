@@ -115,6 +115,14 @@ def shared_log_path():
     4.x line, so it is looked up rather than assumed; the folder 3D-Coat has
     already written to wins, because that is the one in use.
     """
+    # The running extension knows its actual data root, including a versioned
+    # folder under Documents on macOS. Never import it just to write a log.
+    installed = sys.modules.get("CoatLinkLib")
+    if installed is not None:
+        try:
+            return installed.log_path()
+        except Exception:
+            pass
     custom = custom_data_folder()
     if custom:
         return os.path.join(custom, LOG_NAME)
@@ -201,7 +209,8 @@ def main():
         import CoatLinkLib
         path = os.path.join(os.path.dirname(helper_path()), "CoatLinkBridge", MODEL_STEM + ".obj")
         moved = CoatLinkLib.finish_automatic(path, voxelize=VOXELIZE)
-        note("after-import ran: %d moved, batch %s" % (moved, MODEL_STEM))
+        outcome = "%d moved" % moved if moved else "no nodes moved, import not verified by this step"
+        note("after-import ran: %s, batch %s" % (outcome, MODEL_STEM))
         return moved
     except Exception as exc:
         note("automatic import not confirmed, check the installed extension: %s" % exc)

@@ -38,6 +38,7 @@ Reference: "3D-Coat AppLinks specifications" (applinks.rst), shipped with
 import ctypes
 import glob
 import json
+import math
 import os
 import platform
 import subprocess
@@ -339,6 +340,9 @@ def shared_log_path():
     The same folder the 3D-Coat half picks for itself, so the two never end up
     writing one log each on a machine whose Documents folder moved.
     """
+    selected = _scene_report()[1]
+    if selected:
+        return os.path.join(selected, "CoatLink.log")
     folders = coat_data_dirs()
     if folders:
         return os.path.join(folders[0], "CoatLink.log")
@@ -593,43 +597,31 @@ def read_export_paths(path):
     return out
 
 
-def coat_state():
-    """What the 3D-Coat side last wrote about itself (scene scale, units, the
-    swap-Y/Z option) - it keeps this in its own state file, which we only read.
-
-    Both applications run on the same machine, so this is how the Blender side
-    learns 3D-Coat's settings without asking the user: the 3D-Coat side refreshes
-    it on every action.
-
-    The newest file wins.  A machine can end up with more than one 3D-Coat data folder
-    (an older install beside the current one), each with its own state file, and taking
-    the first one found read settings the running 3D-Coat had long replaced - units and
-    scene scale among them, which is how a model arrives 100x out with nothing to explain
-    it.  The half that is running refreshes its file on every action, so the freshest
-    file is the one to believe.
-    """
-    best = {}
-    newest = None
+def _scene_report():
+    """Prefer a host report over an unrelated later preference write."""
+    best, selected, newest = {}, None, None
     for folder in coat_data_dirs():
         path = os.path.join(folder, "CoatLink.json")
-        if not os.path.isfile(path):
-            continue
         try:
-            mtime = os.path.getmtime(path)
-        except OSError:
-            continue
-        if newest is not None and mtime <= newest:
-            continue
-        try:
-            with open(path, "r", encoding="utf-8") as handle:
+            with open(path, encoding="utf-8") as handle:
                 data = json.load(handle)
-        except (OSError, ValueError):
+            state = data.get("coat") if isinstance(data, dict) else None
+            if not isinstance(state, dict) or not state:
+                continue
+            mtime = os.path.getmtime(path)
+            stamp = float(state.get("reported_at", mtime))
+            if not math.isfinite(stamp) or not 0 < stamp <= time.time() + 60:
+                continue
+            rank = ("reported_at" in state, stamp, mtime)
+            if newest is None or rank > newest:
+                best, selected, newest = state, folder, rank
+        except (OSError, ValueError, TypeError, OverflowError):
             continue
-        state = data.get("coat") if isinstance(data, dict) else None
-        if isinstance(state, dict) and state:
-            best = state
-            newest = mtime
-    return best
+    return best, selected
+
+
+def coat_state():
+    return _scene_report()[0]
 
 
 def find_coat_executable():

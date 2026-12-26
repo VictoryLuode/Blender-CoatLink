@@ -31,7 +31,12 @@ messages and review actions stay visible with the details folded.
 
 The heading counts all meshes in range. The dimensions below it describe the named
 mesh only. The last line shows the topology or voxel size and the unit conversion.
-If units are unconfirmed, open CoatLink in 3D-Coat and press **Detect** in Blender.
+Automatic export pauses when the conversion is unknown. If the 3D-Coat
+menu is missing, use **Scripts > Run Script** to open
+`UserPrefs/Scripts/cExtensions/CoatLink/CoatLink_Setup.py` inside its data
+folder. Then press **Detect** in Blender. Use a manual multiplier only if
+you know the conversion. Centimetres in Blender's display alone do not
+determine it.
 
 ### Import options
 

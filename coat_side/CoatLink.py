@@ -64,6 +64,7 @@ class CoatLinkExtension(cPy.cCore.cExtension):
     def __init__(self):
         cPy.cCore.cExtension.__init__(self)
         self._menu_attempts = 0
+        self._registering = False
         _log("%s extension created (source: %s)" % (EXTENSION_NAME, _HERE))
 
     def onStartup(self):
@@ -75,11 +76,15 @@ class CoatLinkExtension(cPy.cCore.cExtension):
         """
         try:
             import CoatLinkLib
-            added = CoatLinkLib.ensure_launcher()
+            self._registering = True
+            try:
+                added = CoatLinkLib.ensure_launcher()
+            finally:
+                self._registering = False
             self._menu_attempts = 1
             state = CoatLinkLib.coat_settings_info()
             if state.get("menu"):
-                self._menu_attempts = 3
+                self._menu_attempts = 0
             _log("%s onStartup (%s, menu %s)" % (
                 EXTENSION_NAME, "wrote " + ", ".join(added) if added else "no files changed",
                 "confirmed" if state.get("menu") else "unconfirmed"))
@@ -93,9 +98,13 @@ class CoatLinkExtension(cPy.cCore.cExtension):
                 lib._PENDING_RECEIPTS.clear()
             if retry and self._menu_attempts < 3 and not lib._menu_present(lib.MENU_ID):
                 self._menu_attempts += 1
-                lib.register_menu_item()
+                self._registering = True
+                try:
+                    lib.register_menu_item()
+                finally:
+                    self._registering = False
             if lib.coat_settings_info().get("menu"):
-                self._menu_attempts = 3
+                self._menu_attempts = 0
         except Exception:
             _log("Could not refresh CoatLink settings", exc=True)
 
@@ -103,8 +112,19 @@ class CoatLinkExtension(cPy.cCore.cExtension):
         self._refresh(retry=True)
 
     def onBuildMainMenu(self):
-        if self._menu_attempts and self._menu_attempts < 3:
-            self._refresh(retry=True)
+        if self._registering:
+            return
+        try:
+            import CoatLinkLib as lib
+            present = lib._menu_present(lib.MENU_ID)
+            # Count consecutive misses. A host rebuild can discard a previously
+            # confirmed entry, and insertion itself can trigger another rebuild.
+            if present and self._menu_attempts:
+                self._refresh()
+            elif not present and self._menu_attempts < 3:
+                self._refresh(retry=True)
+        except Exception:
+            _log("Could not check rebuilt menu", exc=True)
 
     def onNew(self):
         self._refresh(new_scene=True)

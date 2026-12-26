@@ -50,6 +50,12 @@ reads carry absolute paths, so they cannot travel inside the package - and it mo
 older build left behind out of the way.  Look for **Scripts > CoatLink**, and for the three tool
 buttons at the end of the Voxels and Paint tool lists.
 
+If the menu is missing, use **Scripts > Run Script** in 3D-Coat and select
+`UserPrefs/Scripts/cExtensions/CoatLink/CoatLink_Setup.py` in the active
+3D-Coat data folder. This opens the same panel and refreshes the scene units.
+Blender **Status > Copy full details** includes the script location when
+reported. Keep those local paths private.
+
 Nothing is written outside 3D-Coat's user folder, and the tool buttons take 3D-Coat's default icon:
 deliberate, because a button icon would mean writing into `C:\Program Files`.
 

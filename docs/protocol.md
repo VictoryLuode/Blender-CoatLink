@@ -103,8 +103,10 @@ leaves the other side reading a stale axis/unit record, which is exactly what th
 * **Units and axes.** Each linked node records the scale and axis convention used when
   it left Blender. For a combined return, Blender converts each linked part independently.
   Turning off `Match scale on import` uses the current scale. A deliberate resize is retained.
-  `Export scale` at zero uses the scene unit and scale reported by 3D-Coat. Without a unit
-  report, the fallback is 1 and the status asks for Detect.
+  `Export scale` at zero uses the scene unit and scale reported by 3D-Coat. Automatic export
+  pauses for missing units, invalid scale or conflicting exchange paths. An explicit
+  positive multiplier overrides the conversion. Blender prefers the most recent
+  scene report over file modification times from unrelated settings changes.
 * **Encoding.**  The files 3D-Coat writes (`export.txt`, the OBJ it hands back) are read in
   whatever encoding they turn out to be in - UTF-8, UTF-16 with or without a byte-order mark, or
   the machine's own code page - worked out from the bytes rather than assumed.  It matters twice

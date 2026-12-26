@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.2.4
+
+* Check the latest scene report before automatic OBJ export. Pause unknown
+  conversions before queuing a model. Manual export scale remains available.
+* Restore lost Scripts entries after menu rebuilds and show the direct panel
+  script in Blender. Distinguish skipped after-import work from moved nodes.
+
 ## v0.2.3
 
 * Write the room tool XML with the root element first, matching 3D-Coat's

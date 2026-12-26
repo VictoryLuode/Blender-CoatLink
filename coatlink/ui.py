@@ -119,7 +119,7 @@ class COATLINK_OT_detect(bpy.types.Operator):
             diagnostics = bridge.refresh_diagnostics(context, full=True)
             bridge._set_message(" | ".join(diagnostics[1:4]))
             if diagnostics[2] == "Exchange: unconfirmed":
-                bridge.STATE["panel_message"] = "Folder ready. Open CoatLink in 3D-Coat to confirm."
+                bridge.STATE["panel_message"] = "Folder ready. See Setup for the 3D-Coat panel script."
             else:
                 bridge.STATE["panel_message"] = "Folder ready · " + diagnostics[2]
         except Exception as exc:
@@ -468,6 +468,8 @@ def _draw_setup(layout, p):
     row.operator("coatlink.detect", text="Detect", icon="VIEWZOOM")
     row.operator("coatlink.open_folder", text="Open folder", icon="FILE_FOLDER")
     row.operator("coatlink.launch", text="Start 3D-Coat", icon="PLAY")
+    column.label(text="Missing 3D-Coat menu? Scripts > Run Script")
+    column.label(text="CoatLink_Setup.py (see Copy full details)")
     column.prop(p, "axis_mode", text="Axis")
     column.prop(p, "coat_scale", text="Export scale (0 = auto)")
     column.prop(p, "match_scale", text="Match scale on import")

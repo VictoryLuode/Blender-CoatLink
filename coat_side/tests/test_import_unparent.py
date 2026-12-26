@@ -54,10 +54,12 @@ with tempfile.TemporaryDirectory() as tmp:
     # Two plausible targets must prevent all automatic edits.
     duplicate = Node(model.stem, root, 0)
     exec(code, {})
+    assert "no nodes moved" in Path(lib.log_path()).read_text("utf8")
     assert not surface.calls and not group.deleted and not duplicate.deleted
     assert not receipts.received(model, "3dcoat")
     duplicate.remove()
     exec(code, {})
+    assert "after-import ran: 2 moved" in Path(lib.log_path()).read_text("utf8")
     assert marker.is_file() and Path(str(helper) + ".ran").is_file()
     assert group.deleted and a.parent() == b.parent() == root
     assert surface.voxel and surface.calls == 1 and not voxel.calls

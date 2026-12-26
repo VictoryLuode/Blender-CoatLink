@@ -201,6 +201,10 @@ def main():
         instance.onBuildMainMenu()
     check("the third attempt confirms the menu without duplicates",
           len(attempts) == 3 and fresh.load_state()["coat"]["menu"], attempts)
+    ui.checkIfMenuItemInserted = lambda key: len(attempts) >= 4
+    instance.onBuildMainMenu()
+    instance.onBuildMainMenu()
+    check("a rebuilt menu restores a lost entry exactly once", len(attempts) == 4, attempts)
     attempts.clear()
     ui.checkIfMenuItemInserted = lambda key: False
     instance.onStartup()
@@ -208,6 +212,11 @@ def main():
         instance.onBuildMainMenu()
     check("an unavailable menu cannot spin forever or report success",
           len(attempts) == 3 and not fresh.load_state()["coat"]["menu"], attempts)
+    import runpy
+    fresh.coat.dialog_log.clear()
+    runpy.run_path(os.path.join(target2, "CoatLink_Setup.py"), run_name="__main__")
+    check("direct setup opens the panel even without a menu",
+          ("show", ()) in fresh.coat.dialog_log and not fresh.load_state()["coat"]["menu"])
     failed = [name for name, ok, _detail in RESULTS if not ok]
     print("")
     print("RESULT: %d/%d checks passed" % (len(RESULTS) - len(failed), len(RESULTS)))
