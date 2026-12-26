@@ -63,7 +63,7 @@ class COATLINK_OT_send(bpy.types.Operator):
 class COATLINK_OT_pull(bpy.types.Operator):
     bl_idname = "coatlink.pull"
     bl_label = "Import from 3D-Coat"
-    bl_description = "Look for a model returned by 3D-Coat right now and merge it into the object it came from"
+    bl_description = "Receive models from 3D-Coat and keep uncertain matches as separate copies"
     bl_options = {"REGISTER"}
 
     @classmethod
@@ -177,6 +177,7 @@ class COATLINK_OT_unlink(bpy.types.Operator):
             if bridge.link_path(obj) or geometry.BINDING in obj:
                 bridge.clear_link(obj)
                 count += 1
+        bridge.refresh_reviews()
         self.report({"INFO"}, "Unlinked %d object(s)" % count)
         return {"FINISHED"}
 
@@ -231,6 +232,17 @@ class COATLINK_OT_take_over(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class COATLINK_OT_refresh_status(bpy.types.Operator):
+    bl_idname = "coatlink.refresh_status"
+    bl_label = "Refresh status"
+    bl_description = "Refresh this open menu after automatic receipt, without importing again"
+
+    def execute(self, context):
+        bridge.refresh_reviews()
+        bridge.refresh_diagnostics(context)
+        return {"FINISHED"}
+
+
 class COATLINK_OT_review(bpy.types.Operator):
     bl_idname = "coatlink.review"
     bl_label = "Review returned copies"
@@ -238,8 +250,7 @@ class COATLINK_OT_review(bpy.types.Operator):
     bl_options = {"UNDO"}
 
     def execute(self, context):
-        copies = [obj for obj in context.visible_objects
-                  if obj.name in bridge.STATE.get("review", ()) and geometry.RESULT in obj]
+        copies = bridge.review_copies(context.visible_objects)
         if not copies:
             self.report({"WARNING"}, "No review copies visible in this view layer")
             return {"CANCELLED"}
@@ -254,11 +265,16 @@ class COATLINK_OT_review(bpy.types.Operator):
 class COATLINK_OT_keep(bpy.types.Operator):
     bl_idname = "coatlink.keep"
     bl_label = "Keep as copies"
-    bl_description = "Keep the separate objects and dismiss this review"
+    bl_description = "Keep the visible return copies and dismiss their review"
+    bl_options = {"UNDO"}
 
     def execute(self, context):
-        bridge.STATE["review"] = []
-        bridge.STATE["summary"] = "Returned copies kept"
+        copies = bridge.review_copies(context.visible_objects)
+        for obj in copies:
+            geometry.dismiss_review(obj)
+        bridge.refresh_reviews()
+        bridge.STATE["summary"] = ""
+        bridge._set_message("%d returned copies kept" % len(copies))
         return {"FINISHED"}
 
 
@@ -288,9 +304,11 @@ class COATLINK_OT_apply_review(bpy.types.Operator):
         try:
             target = geometry.apply_review(context)
             bridge.clear_link(target)
+            bridge.refresh_reviews()
         except Exception as exc:
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
+        bridge.STATE["summary"] = ""
         bridge._set_message("Applied return to %s. Previous mesh available." % target.name)
         return {"FINISHED"}
 
@@ -312,6 +330,7 @@ class COATLINK_OT_restore(bpy.types.Operator):
         except Exception as exc:
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
+        bridge.STATE["summary"] = ""
         bridge._set_message("Restored and unlinked " + name)
         return {"FINISHED"}
 
@@ -425,21 +444,27 @@ class COATLINK_PT_menu(bpy.types.Panel):
         header.label(text="Status")
         if body:
             column = body.column(align=True)
-            for line in status_lines(bridge.status(context)):
+            message = bridge.STATE.get("panel_message")
+            for line in status_lines(bridge.status(context) if message is None else message):
                 if line:
                     column.label(text=line)
             last_scale = bridge.STATE.get("last_export_scale")
-            if last_scale:
+            if last_scale and message is None:
                 for line in textwrap.wrap(last_scale, width=44):
                     column.label(text=line)
-            if bridge.STATE.get("summary"):
+            if bridge.STATE.get("summary") and bridge.STATE["last_pull"] >= bridge.STATE["last_send"]:
                 column.label(text=bridge.STATE["summary"])
-                for detail in bridge.STATE.get("result", [])[:3]:
-                    for line in textwrap.wrap(detail, width=44)[:2]:
-                        column.label(text=line)
+                details = bridge.STATE.get("result", [])
+                scales = list(dict.fromkeys(line for line in details if line.startswith(
+                    ("Import scale ", "Applied units "))))
+                for line in [s for s in details if s not in scales][:2]:
+                    for part in textwrap.wrap(line, width=55)[:2]:
+                        column.label(text=part)
+                if scales:
+                    column.label(text=scales[0] if len(scales) == 1 else "Multiple import scales")
             if bridge.STATE.get("review"):
                 row = column.row(align=True)
-                row.operator("coatlink.review", text="Review copies")
+                row.operator("coatlink.review", text="Review copies (%d)" % len(bridge.STATE["review"]))
                 row.operator("coatlink.keep", text="Keep as copies")
             if geometry.review_pair(context):
                 column.operator("coatlink.apply_review", text="Apply return to active…")
@@ -448,6 +473,7 @@ class COATLINK_PT_menu(bpy.types.Panel):
             for line in bridge.STATE.get("diagnostics", []):
                 column.label(text=line)
             row = column.row(align=True)
+            row.operator("coatlink.refresh_status", text="", icon="FILE_REFRESH")
             row.operator("coatlink.copy_details", text="Copy details", icon="COPYDOWN")
             row.operator("coatlink.copy_details", text="Copy full details").full = True
 
@@ -462,6 +488,7 @@ CLASSES = (
     COATLINK_OT_copy_details,
     COATLINK_OT_visible,
     COATLINK_OT_take_over,
+    COATLINK_OT_refresh_status,
     COATLINK_OT_review,
     COATLINK_OT_keep,
     COATLINK_OT_apply_review,
@@ -473,7 +500,9 @@ CLASSES = (
 def topbar_drawer(self, context):
     """Anchor the controls to the top-bar button."""
     if context.region.alignment == "RIGHT":
-        self.layout.row(align=True).popover(panel=POPOVER_ID, text="CoatLink")
+        pending = len(bridge.STATE.get("review", ()))
+        title = "CoatLink (%d)" % pending if pending else "CoatLink"
+        self.layout.row(align=True).popover(panel=POPOVER_ID, text=title)
 
 
 

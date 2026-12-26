@@ -76,8 +76,23 @@ for path, signal in ((a, f.signal), (b, notification)):
     f.post(path, signal)
 f.pull()
 assert len(ctx.scene.objects) == 6
+assert bridge.STATE["counts"] == (0, 2, 2), bridge.STATE["summary"]
+assert bridge.STATE["panel_message"] == ""
+with patch.object(bridge, "pull", side_effect=AssertionError("Refresh must be read-only")):
+    assert bpy.ops.coatlink.refresh_status() == {"FINISHED"}
+assert bridge.STATE["review"] and len(ctx.scene.objects) == 6
 assert not f.signal.exists() and not notification.exists()
 print("PASS foreign path, same-stat rewrite, duplicate mirror and two independent roots")
+
+unavailable = f.folder / "incomplete.obj"
+f.post(unavailable)
+c = f.folder / "ready.obj"
+c.write_text(f.tri("Available"))
+f.post(c, notification)
+f.pull()
+assert "incomplete.obj" in bridge.status() and bridge.STATE["panel_message"] is None
+assert f.signal.exists() and not notification.exists() and "Available" in ctx.scene.objects
+print("PASS a later successful return does not hide a warning in the same poll")
 
 f.reset()
 a, b = f.folder / "a.obj", f.folder / "b.obj"

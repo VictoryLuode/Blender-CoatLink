@@ -30,6 +30,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import CoatLinkReceipts as receipts
 import CoatLinkNodes as nodes
+from CoatLinkMenu import TOOL_ACTIONS, TOOL_ROOMS
 
 try:
     import CoatLinkScopedExport as scoped_export
@@ -146,10 +147,6 @@ def xml_escape(text):
 
 
 MENU_PATHS = ("Scripts",)  # one entry point, as everywhere else in this project
-TOOL_ROOMS = ("Voxels", "Paint")      # rooms whose tool panel gets the CoatLink buttons
-#: one tool button per room per action, in this order; the file names double as the
-#: button ids and as the scripts the XML points at
-TOOL_ACTIONS = ("CoatLink_Send", "CoatLink_Pull", "CoatLink_Setup")
 REOPEN_HINT = "reopen: Scripts > CoatLink"
 
 #: timestamp of the last time the panel was opened, so a double click cannot
@@ -407,7 +404,24 @@ def consume_import(root, model, expected):
     """A newly arrived queue entry may reuse the very same model name."""
     if os.path.normcase(read_import_model(root)) != os.path.normcase(model):
         return False
-    return receipts.consume(import_txt(root), expected)
+    # Only our own script for this exact batch may be retired with a manual job.
+    shim = os.path.join(root, "import.py")
+    observed = None
+    kind, batch = receipts.parse_model(model)
+    if kind == "send" and os.path.isfile(shim) and not os.path.islink(shim):
+        try:
+            version = receipts.fingerprint(shim)
+            with open(shim, encoding="utf-8") as stream:
+                if (stream.readline().startswith("# Written by CoatLink for one job:")
+                        and "BATCH = " + repr(batch) in stream.read(8192).splitlines()):
+                    observed = version
+        except (OSError, UnicodeError):
+            pass
+    if not receipts.consume(import_txt(root), expected):
+        return False
+    if observed:
+        receipts.consume(shim, observed)
+    return True
 
 
 def file_stamp(path):
@@ -959,7 +973,7 @@ def reduction_percent():
 
 def flatten_imported_group(group):
     """Only called for a fresh, empty wrapper with a confirmed import handle."""
-    if not group or nodes.geometry_present(group):
+    if not group or not nodes.confirmed_empty(group):
         return []
     root = coat.Scene.sculptRoot()
     if group == root or group.parent() != root:
@@ -997,10 +1011,10 @@ def sculpt_snapshot():
         return None
 
 
-def finish_linked_import(root, element, model, replace=False, previous=None, job=None):
+def finish_linked_import(root, element, model, replace=False, previous=None, job=None, detected=None):
     """Never execute a script from the shared queue for a manual import."""
     stem = os.path.splitext(os.path.basename(model))[0]
-    group, incoming = nodes.imported(element, previous, stem)
+    group, incoming = detected or nodes.imported(element, previous, stem)
     names = [_element_name(node) or stem for node in incoming]
     moved, notes = [], []
     try:
@@ -1030,7 +1044,7 @@ def finish_automatic(model, voxelize=False):
         return 0
     group = candidates[0]
     incoming = [group.child(i) for i in range(group.childCount())]
-    if (not incoming or len(incoming) != len(job["objects"]) or nodes.geometry_present(group)
+    if (not incoming or len(incoming) != len(job["objects"]) or not nodes.confirmed_empty(group)
             or any(node.childCount() or not nodes.geometry_present(node) for node in incoming)
             or not all(nodes.match(incoming, job))):
         log("automatic import left untouched: unverified volume list")
@@ -1040,7 +1054,7 @@ def finish_automatic(model, voxelize=False):
         if receipts.received(model, "3dcoat", job["version"]):
             return 0
         names = [node.name() for node in incoming]
-        if not receipts.acknowledge(model, "3dcoat", job["version"], names):
+        if receipts.read_job(model) != job or not receipts.acknowledge(model, "3dcoat", job["version"], names):
             return 0
         if voxelize:
             for node in incoming:
@@ -1290,7 +1304,30 @@ except OSError:
     BUILD = "incomplete"
 
 
-def coat_settings_info():
+def _live_scene_status():
+    """A manual Detect can attest to an empty test scene without saving or closing it."""
+    try:
+        if coat.io.currentSceneFilepath():
+            return "open project"
+        if coat.Scene.PaintObjectsCount():
+            return "paint objects"
+        if coat.Scene.curvesRoot().childCount():
+            return "curves"
+        tree = sculpt_snapshot()
+        if not tree:
+            return "unknown"
+        for node in tree[1:]:
+            if node.childCount() or node.Volume().getPolycount() != 0:
+                return "sculpt objects"
+        model = coat.Model.fromRetopo()
+        if model.vertsCount() or model.facesCount():
+            return "retopo or modeling objects"
+        return "empty"
+    except Exception:
+        return "unknown"
+
+
+def coat_settings_info(check_scene=False):
     """3D-Coat's own size and axis settings, written into the state file so the
     Blender side can match them without anyone typing numbers.
 
@@ -1314,6 +1351,8 @@ def coat_settings_info():
         except Exception as exc:
             info[key] = None
             log("coat settings: could not read %s (%s)" % (key, exc))
+    if check_scene:
+        info["scene_check"] = _live_scene_status()
     if not save_state({"coat": info}):
         log("Could not save 3D-Coat settings")
     log("coat settings: scale=%s units=%s swap Y/Z=%s" % (info.get("scene_scale"),
@@ -1440,6 +1479,10 @@ def panel_text_rows(text, count):
     return ["##" + (line or " ") for line in lines + [""] * (count - len(lines))]
 
 
+# Keep confirmed host handles across panel reopens, never across a scene change.
+_PENDING_RECEIPTS = {}
+
+
 class CoatLinkPanel(object):
     """State object for the dialog: attributes become controls, the ui() list
     is the layout, methods whose names appear in that list become buttons."""
@@ -1498,6 +1541,7 @@ class CoatLinkPanel(object):
         items.append("#Import options")
         items.append("[1]")
         items.append("ReplaceInPlace")
+        items.append("##Manual Import only")
         items.append("SelectedToVoxel")
         items.append("---")
         items.append("#Setup")
@@ -1877,6 +1921,19 @@ class CoatLinkPanel(object):
             return
         self._report("Nothing to pull", "send a model from Blender first")
 
+    def _confirm_import(self, model, version, names, elements):
+        try:
+            if receipts.acknowledge(model, "3dcoat", version, names):
+                _PENDING_RECEIPTS.pop(model, None)
+                return True
+        except OSError as exc:
+            log("receipt write failed: %s" % exc)
+        _PENDING_RECEIPTS[model] = (version, tuple(elements), names)
+        if len(_PENDING_RECEIPTS) > 64:
+            _PENDING_RECEIPTS.pop(next(iter(_PENDING_RECEIPTS)))
+        self._report("Imported, receipt unavailable", "Queue retained, press Import to retry confirmation")
+        return False
+
     def _import_job(self, root, model):
         queue = receipts.fingerprint(import_txt(root))
         if read_import_model(root) != model:
@@ -1892,21 +1949,35 @@ class CoatLinkPanel(object):
         previous = sculpt_snapshot()
         if previous is None:
             raise RuntimeError("Cannot confirm Sculpt Tree state")
+        pending = _PENDING_RECEIPTS.get(model)
+        if pending is not None:
+            last_version, elements, names = pending
+            if last_version == version:
+                present = sum(node in previous for node in elements)
+                if present == len(elements):
+                    if self._confirm_import(model, version, names, elements):
+                        consume_import(root, model, queue)
+                        self._report("Import confirmed", "Receipt restored without reimporting")
+                    return
+                if present:
+                    self._report("Import incomplete", "Restore missing volumes or remove this batch before retry")
+                    return
+            _PENDING_RECEIPTS.pop(model, None)
         element = coat.Scene.importMesh(model)
-        if not receipts.matches(model, version):
-            self._report("Model changed during import", "New version left queued, review scene")
+        if not receipts.matches(model, version) or (job and receipts.read_job(model) != job):
+            self._report("Transfer changed during import", "New version left queued, review scene")
             return
+        # The wrapper returned by some builds may be removed during flattening.
+        detected = nodes.imported(element, previous, os.path.splitext(os.path.basename(model))[0])
+        current = sculpt_snapshot()
+        if not current or any(node not in current for node in detected[1]):
+            raise ValueError("Cannot confirm the new volumes in the Sculpt Tree")
         moved, details, names = finish_linked_import(
-            root, element, model, replace=bool(self.ReplaceInPlace), previous=previous, job=job)
+            root, element, model, replace=bool(self.ReplaceInPlace), previous=previous, job=job,
+            detected=detected)
         for message in details:
             log(message)
-        try:
-            confirmed = receipts.acknowledge(model, "3dcoat", version, names)
-        except OSError as exc:
-            log("receipt write failed: %s" % exc)
-            confirmed = False
-        if not confirmed:
-            self._report("Imported, receipt unavailable", "Queue retained, check scene before retry")
+        if not self._confirm_import(model, version, names, detected[1]):
             return
         consumed = consume_import(root, model, queue)
         note = "%s | unparented %d object(s)" % (
@@ -1928,7 +1999,7 @@ class CoatLinkPanel(object):
 
     def Detect(self):
         register_menu_item()
-        info = coat_settings_info()
+        info = coat_settings_info(check_scene=True)
         self.refresh_stats()
         root = primary_root()
         if not root:
@@ -1975,25 +2046,17 @@ class CoatLinkPanel(object):
             self._report("Could not start Blender: %s" % exc, exe)
 
     def RemoveLauncher(self):
-        """Take the menu entry and the tool buttons back out again.
-
-        The two files are what put them there, so that is what goes: deleting
-        3D-Coat's own insertion files for the id (written when an older build
-        inserted it at run time) keeps a restart from bringing the entry back.
-        """
-        removed = []
-        import CoatLinkMenu  # imported here: CoatLinkMenu imports this module
-        for name in (CoatLinkMenu.MENU_FILE, CoatLinkMenu.TOOLS_FILE):
-            path = os.path.join(CoatLinkMenu.extra_menu_dir(), name)
-            try:
-                if os.path.isfile(path):
-                    os.remove(path)
-                    removed.append(name)
-            except OSError as exc:
-                self._report("Could not remove %s" % name, str(exc))
-                return
-        self._report("Launcher removed", "removed %s - run this script again "
-                     "(Scripts > CoatLink) to put it back" % ", ".join(removed or ["nothing"]))
+        """Disable room buttons without losing the user's layout."""
+        import CoatLinkMenu
+        try:
+            removed, saved = CoatLinkMenu.remove_buttons()
+        except OSError as exc:
+            self._report("Could not remove tool buttons", str(exc))
+            return
+        note = "Removed %s" % ", ".join(removed or ["nothing"])
+        if saved:
+            note += " | Layout saved as " + ", ".join(saved)
+        self._report("Launcher removed", note + " | Open Scripts > CoatLink to restore buttons")
 
     # ---- internals --------------------------------------------------------
 

@@ -55,6 +55,17 @@ with tempfile.TemporaryDirectory() as tmp:
     assert fresh.name() == "Hull" and not fresh.deleted and not fresh.visible()
     assert parent.children == [left, fresh, right]
     failed.remove()
+    # Some host methods can return normally without changing anything.
+    previous = lib.sculpt_snapshot()
+    silent = Node("Hull", root)
+    remove = fresh.remove
+    fresh.remove = lambda: None
+    notes = nodes.finish([silent], previous, current, replace=True)
+    fresh.remove = remove
+    assert any("not removed" in note for note in notes), notes
+    assert parent.children == [left, fresh, right] and fresh.name() == "Hull"
+    assert not fresh.visible() and silent.parent() == root and silent.visible()
+    silent.remove()
     branch = Node("Artist child", fresh)
     previous = lib.sculpt_snapshot()
     duplicate = Node("Hull.001", root)

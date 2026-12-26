@@ -10,6 +10,7 @@ folders are never touched.
 import json
 import math
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -94,8 +95,8 @@ def main():
     # carries no version of its own on purpose.
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     changelog = read(os.path.join(repo_root, "CHANGELOG.md"))
-    heading = next((line.strip()[len("## v"):] for line in changelog.splitlines()
-                    if line.strip().startswith("## v")), "")
+    match = re.search(r"^## +v?(\d+\.\d+\.\d+)\b", changelog, re.MULTILINE)
+    heading = match[1] if match else ""
     import coatlink
     stamped = ".".join(str(part) for part in coatlink.bl_info["version"])
     check("the CHANGELOG heading and the add-on version agree", heading == stamped,
@@ -242,6 +243,8 @@ def main():
 
     # first, exactly as it comes up the first time
     draw_menu()
+    check("the status row refreshes an open popover without pulling twice",
+          ("operator", "coatlink.refresh_status", "") in drawn)
     check("the menu opens on the two actions",
           drawn[:2] == [("operator", "coatlink.send", "Export"),
                         ("operator", "coatlink.pull", "Import")], drawn[:3])
@@ -1540,6 +1543,7 @@ def main():
     clay_node = bpy.data.objects.get(returned[0][0])
     clay_node.data.materials.clear()
     clay_node.data.materials.append(own)
+    pending_before = set(bridge.STATE["review"])
     write(applink.shader_map_path(back_path), json.dumps({"nodes": {
         returned[0][0]: {"shader": "Copper"},
         returned[1][0]: {"shader": returned[1][1]}}}, sort_keys=True))
@@ -1547,8 +1551,12 @@ def main():
     bridge.pull(bpy.context, force=True)
     check("a material someone made themselves is never written over",
           slot_of(returned[0][0]) == "MyOwn", slot_of(returned[0][0]))
+    pending_now = set(bridge.STATE["review"])
     check("an unverified later return remains a separate copy",
-          bridge.STATE["review"] and clay_node.name not in bridge.STATE["review"])
+          any(name.startswith(clay_node.name + ".") and bpy.data.objects[name].data != clay_node.data
+              for name in pending_now - pending_before), sorted(pending_now - pending_before))
+    check("previous unreviewed copies remain in the review list",
+          clay_node.name in pending_before and pending_before < pending_now)
     check("the same shader pulled twice reuses one material, no .001 copies",
           bpy.data.materials.get("%s.001" % returned[1][1]) is None,
           [material.name for material in bpy.data.materials])

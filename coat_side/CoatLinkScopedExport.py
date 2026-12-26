@@ -5,7 +5,8 @@ from collections import Counter
 import os
 import tempfile
 
-FACE_SCAN_BUDGET = 2000000
+BULK_THRESHOLD = 100_000
+FACE_SCAN_BUDGET = 2_000_000
 
 
 def selected_nodes(coat):
@@ -36,7 +37,7 @@ def _lines(path):
                         break
                     except (LookupError, UnicodeError):
                         continue
-            yield line
+            yield line.lstrip(" \t")
 
 
 def inspect_obj(path):
@@ -57,31 +58,47 @@ def inspect_obj(path):
     return groups, faces
 
 
-def _verify_groups(mesh, names, groups, faces):
+def _bulk_counts(coat, mesh, faces):
+    """Read one group's indices at a time from a temporary copy of the extracted mesh."""
+    try:
+        model = coat.Model(mesh)
+        if model.facesCount() != faces:
+            return None
+        counts = Counter()
+        for index in range(model.getObjectsCount()):
+            owned = len(model.getObjectFaces(index))
+            if owned:
+                counts[model.getObjectName(index)] += owned
+        return counts if sum(counts.values()) == faces else None
+    except (AttributeError, TypeError, RuntimeError, NotImplementedError):
+        return None
+
+
+def _verify_groups(coat, mesh, names, groups, faces):
     if None in groups:
         raise RuntimeError("Geometry outside its object groups")
     if not groups or not set(groups).issubset(names):
         raise RuntimeError("OBJ lost or changed object groups, export cancelled")
     if faces != mesh.facesCount():
         raise RuntimeError("OBJ face count differs from the extracted mesh")
-    # A missing group is harmless only if the mesh confirms it owns no faces.
-    if faces > FACE_SCAN_BUDGET:
-        if len(groups) != len(names):
-            raise RuntimeError("Model too large to check the lost object groups")
-        return
     if len(groups) == len(names) == 1:
         return
-    counts = Counter()
-    try:
-        for face in range(faces):
-            index = mesh.getFaceObject(face)
-            if not 0 <= index < len(names):
-                raise ValueError("face outside object list")
-            counts[names[index]] += 1
-    except (AttributeError, NotImplementedError):
-        if len(groups) == len(names):
-            return
-        raise RuntimeError("Cannot confirm which objects owned the lost groups")
+    counts = _bulk_counts(coat, mesh, faces) if faces > BULK_THRESHOLD else None
+    if counts is None:
+        if faces > FACE_SCAN_BUDGET:
+            raise RuntimeError("Cannot confirm face ownership for this mesh. Export nodes separately.")
+        counts = Counter()
+        try:
+            for face in range(faces):
+                index = mesh.getFaceObject(face)
+                if not 0 <= index < len(names):
+                    raise RuntimeError("Face outside object list")
+                label = names[index]
+                counts[label] += 1
+                if counts[label] > groups.get(label, 0):
+                    raise RuntimeError("OBJ lost object groups or changed face ownership")
+        except (AttributeError, NotImplementedError):
+            raise RuntimeError("Cannot confirm which objects owned the exported faces")
     if counts != groups:
         raise RuntimeError("OBJ lost object groups or changed face ownership")
 
@@ -101,11 +118,11 @@ def _publish(path, temporary, groups):
                 if group not in groups:
                     continue
                 line = line[0] + " " + group + "\n"
-            elif line.startswith("mtllib "):
+            elif line.startswith(("mtllib ", "mtllib\t")):
                 if not has_mtl:
                     continue
                 line = "mtllib " + os.path.basename(stem) + ".mtl\n"
-            elif line.startswith("usemtl ") and group not in groups:
+            elif line.startswith(("usemtl ", "usemtl\t")) and group not in groups:
                 continue
             stream.write(line)
     if has_mtl:
@@ -140,6 +157,6 @@ def export_subtree(coat, path, reduction=0, wrap_name=""):
         if not mesh.Write(temporary) or not os.path.isfile(temporary):
             raise RuntimeError("Selected-subtree OBJ export failed")
         groups, faces = inspect_obj(temporary)
-        _verify_groups(mesh, names, groups, faces)
+        _verify_groups(coat, mesh, names, groups, faces)
         _publish(path, temporary, groups)
     return list(groups), faces, len(chosen)

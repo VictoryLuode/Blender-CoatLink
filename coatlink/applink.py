@@ -406,14 +406,8 @@ def after_import_markers(root):
     return [after_import_marker(root), import_shim_marker(root)]
 
 
-def write_after_import(root, voxelize=False, stem="bridge"):
-    """Copy the helper into the exchange root; returns its path (or "" on failure).
-
-    `voxelize` is baked into the copy rather than passed as an argument: import.txt
-    can only name a python file, and the helper has to know whether this job asked for
-    a voxel import.  The file in the add-on stays neutral, so tests can load it either
-    way.
-    """
+def _after_import_source(voxelize, stem):
+    """Bake the batch stem and voxel request into this job's callback."""
     try:
         with open(AFTER_IMPORT_SOURCE, "r", encoding="utf-8") as handle:
             script = handle.read()
@@ -425,94 +419,125 @@ def write_after_import(root, voxelize=False, stem="bridge"):
             script = script.replace(marker, "VOXELIZE = True", 1)
     if stem != "bridge":
         script = script.replace('MODEL_STEM = "bridge"', "MODEL_STEM = " + repr(stem), 1)
-    target = after_import_path(root)
-    tmp = target + ".tmp"
-    _write(tmp, script)
-    os.replace(tmp, target)
-    return target
+    return script
 
 
-def write_import_shim(root):
-    """Drop the import.py 3D-Coat runs itself; returns its path (or "" on failure).
-
-    This is the working half of the after-import step.  The job file still names the
-    helper with `[pythonfile ...]`, but that line is read without being executed on
-    2025.17, so the unparenting rides on this file instead - the mechanism the shipped
-    AppLinks spec describes, and the one 3D-Coat's own log shows it running.
-
-    Written before import.txt: that file's appearance is what starts the import.
-    """
-    helper = after_import_path(root)
-    if not os.path.isfile(helper):
-        return ""
-    script = after_import.import_shim_source(helper, import_shim_marker(root))
-    target = import_shim_path(root)
-    if os.path.exists(target) and not _ours_shim(target):
-        return ""
-    if not receipts.write(target, script, exclusive=not os.path.exists(target)):
-        return ""
-    return target
-
-
-def _ours_shim(path):
+def _remove_written_script(path, contents):
+    """Remove only our own script if a publisher lost the race for import.txt."""
     try:
-        with open(path, "rb") as handle:
-            return handle.readline().startswith(b"# Written by CoatLink for one job:")
+        version = receipts.fingerprint(path)
+        with open(path, "rb") as stream:
+            ours = stream.read() == contents.encode("utf-8")
+        if ours:
+            receipts.consume(path, version)
     except OSError:
-        return False
+        pass
 
 
 def write_import_txt(root, load_path, return_path, mode, skip_dialogs=True):
-    """Atomically publish to the shared single-slot queue only when it is free."""
+    """Claim the shared script first and publish the model location last."""
     target, shim = import_txt(root), import_shim_path(root)
-    if os.path.exists(target) or (os.path.exists(shim) and not _ours_shim(shim)):
+    if os.path.lexists(target) or os.path.lexists(shim):
         return ""
     lines = [_slash(load_path), _slash(return_path), "[%s]" % mode]
     if skip_dialogs:
         lines.extend(("[SkipImport]", "[SkipExport]"))
     stem = os.path.splitext(os.path.basename(load_path))[0]
-    helper = write_after_import(root, voxelize=(mode == "vox"), stem=stem)
-    if helper:
-        lines.append("[pythonfile %s]" % _slash(helper))
-        if not write_import_shim(root):
-            return ""
-    if not receipts.write(target, "\n".join(lines) + "\n", exclusive=True):
+    helper = after_import_path(root)
+    contents = _after_import_source(mode == "vox", stem)
+    if not contents:
+        raise RuntimeError("Cannot prepare the CoatLink import helper")
+    lines.append("[pythonfile %s]" % _slash(helper))
+    batch = receipts.parse_model(load_path)[1]
+    script = after_import.import_shim_source(helper, import_shim_marker(root), batch)
+    if not receipts.write(shim, script, exclusive=True):
         return ""
-    return target
+    published = prepared = False
+    try:
+        receipts.write(helper, contents)
+        prepared = True
+        published = receipts.write(target, "\n".join(lines) + "\n", exclusive=True)
+        return target if published else ""
+    finally:
+        if not published:
+            _remove_written_script(shim, script)
+            if prepared:
+                _remove_written_script(helper, contents)
 
 
-def dispatch(root, take_over=False):
-    """Promote one queued send. Never silently replace another AppLink's job."""
+def _restore_paused(root, moved, occupied):
+    """Restore the script first, without overwriting a job from another application."""
+    # A third party may have arrived in a slot that used to be empty.
+    for path in (import_txt(root), import_shim_path(root), after_import_path(root)):
+        if os.path.lexists(path) and (path not in occupied or any(path == p for p, _ in moved)):
+            return
+    for original, saved in reversed(moved):
+        try:
+            if os.name == "nt":
+                os.rename(saved, original)  # refuses to replace an existing file
+            else:
+                os.link(saved, original)
+                os.remove(saved)
+        except OSError as exc:
+            _log_shared("Earlier job retained in %s: %s" % (os.path.dirname(saved), exc))
+            return
+
+
+def dispatch(root, take_over=False, check=None):
+    """Promote one verified send. An occupied AppLink slot requires explicit takeover."""
     folder = app_folder(root)
-    if not os.path.isdir(folder):
+    if not receipts.pending(folder):
         return ""
+    target, shim = import_txt(root), import_shim_path(root)
     with receipts.lock(folder, "publish"):
         pending = receipts.pending(folder)
         if not pending:
             return ""
         path = pending[0]
+        occupied = [item for item in (target, shim) if os.path.lexists(item)]
+        if occupied and not take_over:
+            return ""
         job = receipts.read_job(path)
-        if not job or not os.path.isfile(path):
+        if (not job or not os.path.isfile(path) or not is_our_folder(path, [root])
+                or not isinstance(job.get("mode"), str) or not isinstance(job.get("skip"), bool)):
             raise RuntimeError("Incomplete queued model. Check the exchange folder.")
-        target = import_txt(root)
-        shim = import_shim_path(root)
-        if os.path.exists(target) or (os.path.exists(shim) and not _ours_shim(shim)):
-            if not take_over:
-                return ""
-            # Explicit, reversible takeover. Never discard either half of a job.
-            backup = os.path.join(folder, "paused-" + receipts.identifier())
-            os.mkdir(backup)
-            for existing in (target, shim):
-                if os.path.isfile(existing):
-                    os.rename(existing, os.path.join(backup, os.path.basename(existing)))
-            _log_shared("Paused earlier queue in " + backup)
-        if not receipts.matches(path, job.get("version")):
-            raise RuntimeError("Queued model changed. Send it again.")
-        back = receipts.model(folder, "back", job["id"])
-        if write_import_txt(root, path, back, job["mode"], job["skip"]):
+        if receipts.received(path, "3dcoat", job["version"]):
+            # The host already consumed it, but the previous publish was interrupted.
             receipts.discard(path + ".pending")
-            return path
-    return ""
+            return ""
+        valid = (check or receipts.matches)(path, job["version"])
+        if valid is None:
+            return ""  # background verification in progress
+        if not valid:
+            raise RuntimeError("Queued model changed. Check its .pending file before retrying.")
+        back = receipts.model(folder, "back", job["id"])
+        moved, backup, published = [], "", False
+        try:
+            if occupied:
+                if os.path.lexists(after_import_path(root)):
+                    occupied.append(after_import_path(root))
+                backup = os.path.join(folder, "paused-" + receipts.identifier())
+                os.mkdir(backup)
+                for existing in occupied:
+                    if not os.path.isfile(existing) or os.path.islink(existing):
+                        raise RuntimeError("Cannot pause a redirected or invalid AppLink entry")
+                    saved = os.path.join(backup, os.path.basename(existing))
+                    os.rename(existing, saved)
+                    moved.append((existing, saved))
+                _log_shared("Paused earlier queue in " + backup)
+            published = bool(write_import_txt(root, path, back, job["mode"], job["skip"]))
+            if published:
+                receipts.discard(path + ".pending")
+                return path
+            return ""
+        finally:
+            if not published and moved:
+                _restore_paused(root, moved, occupied)
+            if backup and not published:
+                try:
+                    os.rmdir(backup)
+                except OSError:
+                    pass
 
 
 def read_text_file(path):
@@ -683,29 +708,37 @@ def registered_install_dirs():
     return found
 
 
-def is_coat_running():
-    """True/False on Windows, None when it cannot be determined.
-
-    The output of tasklist is matched as bytes: on a non-English Windows it is
-    encoded with the local code page, so decoding it would raise.
-    """
-    if platform.system() == "Darwin":
-        try:
-            proc = subprocess.run(["pgrep", "-i", "3d-?coat"], capture_output=True, timeout=2)
-            return proc.returncode == 0 if proc.returncode in (0, 1) else None
-        except (OSError, subprocess.TimeoutExpired):
-            return None
-    if platform.system() != "Windows":
-        return None
+def coat_processes():
+    """Process IDs, an empty set when closed, or None if the query failed."""
     try:
+        if platform.system() == "Darwin":
+            proc = subprocess.run(["pgrep", "-i", "3d-?coat"], capture_output=True, timeout=2)
+            if proc.returncode not in (0, 1):
+                return None
+            return {int(line) for line in proc.stdout.splitlines() if line.isdigit()}
+        if platform.system() != "Windows":
+            return None
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        out = subprocess.run(
-            ["tasklist", "/FI", "IMAGENAME eq %s" % _COAT_EXE],
+        proc = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq %s" % _COAT_EXE, "/FO", "CSV", "/NH"],
             capture_output=True, timeout=10, creationflags=flags,
-        ).stdout or b""
-    except Exception:
+        )
+        if proc.returncode:
+            return None
+        # Only the ASCII executable and PID matter. Other columns use a local code page.
+        result = set()
+        for line in proc.stdout.splitlines():
+            fields = line.strip(b'"').split(b'","', 2)
+            if len(fields) >= 2 and fields[0].lower() == _COAT_EXE.lower().encode("ascii"):
+                result.add(int(fields[1]))
+        return result
+    except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
-    return _COAT_EXE.lower().encode("ascii") in out.lower()
+
+
+def is_coat_running():
+    processes = coat_processes()
+    return bool(processes) if processes is not None else None
 
 
 def _slash(path):

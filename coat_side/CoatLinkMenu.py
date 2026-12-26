@@ -18,8 +18,14 @@
 
 import os
 
-import CoatLinkLib as lib
-from CoatLinkLib import MENU_ID, MENU_PATHS, TOOL_ACTIONS, TOOL_ROOMS, log
+# The installer also reads the template outside the host.
+TOOL_ROOMS = ("Voxels", "Paint")
+TOOL_ACTIONS = ("CoatLink_Send", "CoatLink_Pull", "CoatLink_Setup")
+
+
+def log(message):
+    import CoatLinkLib
+    CoatLinkLib.log(message)
 
 
 def windows_path(path):
@@ -75,6 +81,7 @@ def script_dir():
     # it is a test tree.  3D-Coat's own folder is where the files have to end up
     # anyway, and it is known rather than guessed (``COATLINK_DOCS`` override first).
     try:
+        import CoatLinkLib as lib
         data = lib.user_data_dir()
     except Exception:
         return ""
@@ -106,6 +113,58 @@ def extra_menu_dir():
     return os.path.join(scripts, "ExtraMenuItems") if scripts else ""
 
 
+def layout_body(text):
+    first, _, rest = text.partition("\n")
+    if first.rstrip("\r") == LEGACY_DECLARATION and rest.startswith("<ClassArray.ExtraMenuItem>"):
+        return rest
+    return text
+
+
+def is_default_layout(data):
+    try:
+        body = layout_body(data.decode("utf-8-sig")).replace("\r\n", "\n")
+    except UnicodeError:
+        return False
+    prefix = body.partition("<Command>script:")[2].partition("/CoatLink_Send.py")[0]
+    return bool(prefix) and body == _tools_xml(prefix)
+
+
+def layout_backup(path, data):
+    """Keep customized room settings beside the XML without loading dead commands."""
+    if not data or os.path.basename(path) != TOOLS_FILE or is_default_layout(data):
+        return None
+    backup = path + ".bak"
+    number = 1
+    while os.path.lexists(backup):
+        number += 1
+        backup = path + ".bak-%d" % number
+    return backup
+
+
+def remove_buttons():
+    import CoatLinkLib as lib
+    folder = extra_menu_dir()
+    if not folder:
+        raise OSError("Scripts folder unavailable")
+    removed, saved = [], []
+    for name in (MENU_FILE, TOOLS_FILE):
+        path = os.path.join(folder, name)
+        if os.path.islink(path) or not os.path.isfile(path):
+            continue
+        version = lib.receipts.fingerprint(path)
+        with open(path, "rb") as stream:
+            data = stream.read()
+        backup = layout_backup(path, data)
+        if backup:
+            if not lib.receipts.write(backup, data, exclusive=True):
+                raise OSError("Layout backup already exists")
+            saved.append(os.path.basename(backup))
+        if not lib.receipts.consume(path, version):
+            raise OSError("Layout changed")
+        removed.append(name)
+    return removed, saved
+
+
 def _write_if_changed(path, text):
     """Write a file only when its content differs; returns the path or ""."""
     try:
@@ -114,18 +173,13 @@ def _write_if_changed(path, text):
                 existing = handle.read()
             if existing == text:
                 return ""
-            body = existing
-            first, _, rest = existing.partition("\n")
-            if first.rstrip("\r") == LEGACY_DECLARATION and rest.startswith("<ClassArray.ExtraMenuItem>"):
-                body = rest
-            # Rebind a relocated install only if the entire file matches our
-            # template. Keep custom sections, ordering and commands intact.
-            prefix = body.partition("<Command>script:")[2].partition("/CoatLink_Send.py")[0]
-            if not prefix or body.replace("\r\n", "\n") != _tools_xml(prefix):
+            body = layout_body(existing)
+            if not is_default_layout(body.encode("utf-8")):
                 if body == existing:
                     return ""
                 text = body
         os.makedirs(os.path.dirname(path), exist_ok=True)
+        import CoatLinkLib as lib
         lib.receipts.write(path, text)
     except (OSError, UnicodeError) as exc:
         log("%s could not be written: %s" % (os.path.basename(path), exc))
@@ -169,6 +223,7 @@ def _tools_xml(where):
 
 def write_tools_xml():
     """The tool buttons: one entry per button per room, in TOOL_ROOMS order."""
+    import CoatLinkLib as lib
     return _write_extra(TOOLS_FILE, _tools_xml(lib.xml_escape(windows_path(here()))))
 
 
@@ -281,6 +336,7 @@ def ensure():
     report = []
     written = []
     try:
+        import CoatLinkLib as lib
         lib.add_translations()
     except Exception:
         pass

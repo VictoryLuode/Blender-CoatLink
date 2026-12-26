@@ -188,6 +188,26 @@ def main():
           == target2.replace("\\", "/") + "/CoatLink_Setup.py",
           fresh.coat.inserted[-1] if fresh.coat.inserted else None)
 
+    attempts = []
+    ui = fresh.coat.ui
+    instance = module2._extension
+    ui.insertInMenu = lambda *args: attempts.append(args)
+    ui.checkIfMenuItemInserted = lambda key: len(attempts) >= 3
+    instance.onStartup()
+    instance.afterInit()
+    check("a deferred menu is still unconfirmed after two requests",
+          len(attempts) == 2 and not fresh.load_state()["coat"]["menu"], attempts)
+    for _ in range(10):
+        instance.onBuildMainMenu()
+    check("the third attempt confirms the menu without duplicates",
+          len(attempts) == 3 and fresh.load_state()["coat"]["menu"], attempts)
+    attempts.clear()
+    ui.checkIfMenuItemInserted = lambda key: False
+    instance.onStartup()
+    for _ in range(10):
+        instance.onBuildMainMenu()
+    check("an unavailable menu cannot spin forever or report success",
+          len(attempts) == 3 and not fresh.load_state()["coat"]["menu"], attempts)
     failed = [name for name, ok, _detail in RESULTS if not ok]
     print("")
     print("RESULT: %d/%d checks passed" % (len(RESULTS) - len(failed), len(RESULTS)))

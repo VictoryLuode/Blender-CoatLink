@@ -24,8 +24,7 @@ def registered(node):
             if not path.startswith(PREFIX):
                 continue
             item = json.loads(path[len(PREFIX):])
-            if not isinstance(item, dict) or not all(
-                    receipts.valid_id(item.get(k)) for k in KEYS + ("batch",)):
+            if not receipts.valid_owner(item):
                 return {}
             entries.append(item)
     except Exception:
@@ -45,29 +44,37 @@ def _register(node, job, row):
 
 
 def returned(nodes, names):
-    """Reject ambiguous names, cloned links and composite exports with mixed axes."""
+    """Keep unique per-batch links and report common units only for a uniform set."""
     labels = defaultdict(list)
     by_key = Counter()
     for node in nodes or []:
         item = registered(node)
         labels[node.name()].append(item)
         if item:
-            by_key[source(item)] += 1
+            by_key[source(item), item["batch"]] += 1
     owners = {}
     for name in names:
         options = labels.get(name, ())
-        if len(options) == 1 and options[0] and by_key[source(options[0])] == 1:
+        if len(options) == 1 and options[0] and by_key[source(options[0]), options[0]["batch"]] == 1:
             owners[name] = options[0]
     scales = {(o["scale"], o["swap"]) for o in owners.values()}
-    if len(scales) == 1:
+    if len(scales) == 1 and len(owners) == len(names):
         scale, swap = scales.pop()
         return owners, {"scale": scale, "swap": swap}
-    return {}, {}
+    return owners, {}
 
 
 def geometry_present(element):
     try:
         return element.Volume().getPolycount() > 0
+    except Exception:
+        return False
+
+
+def confirmed_empty(element):
+    """A failing host query is never permission to remove a group."""
+    try:
+        return element.Volume().getPolycount() == 0
     except Exception:
         return False
 
@@ -90,7 +97,7 @@ def imported(element, previous, stem):
         raise ValueError("Cannot confirm new nodes")
     if not any(geometry_present(n) for n in incoming):
         raise ValueError("No new mesh was confirmed")
-    if group.name() != stem or geometry_present(group):
+    if group.name() != stem or not confirmed_empty(group):
         group = None
     return group, incoming
 
@@ -129,7 +136,10 @@ def _replace(old, new):
         new.rename(label)
         if new.name() != label:
             raise RuntimeError("replacement rename failed")
+        count = parent.childCount()
         old.remove()
+        if parent.childCount() == count and any(parent.child(i) == old for i in range(count)):
+            raise RuntimeError("the previous volume was not removed")
     except Exception:
         try:
             new.rename(initial)

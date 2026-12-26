@@ -277,7 +277,7 @@ def candidate(context, target_index, owner):
             or record.get("document") != document() or context.view_layer.objects.get(obj.name) != obj
             or any(other != scene and other.get(SCENE) == record.get("scene") for other in bpy.data.scenes)
             or (record.get("epoch") == EPOCH and record.get("runtime") != session_id(obj))
-            or any(owner.get(k) != record.get(k) for k in ("project", "scene", "batch"))):
+            or any(owner.get(k) != record.get(k) for k in ("project", "scene", "batch", "scale", "swap"))):
         return None, {}, "another scene, file or transfer"
     if (obj.library or obj.override_library or obj.data.library or len(obj.users_scene) != 1
             or obj.data.users > 1 or not obj.visible_get()):
@@ -286,6 +286,10 @@ def candidate(context, target_index, owner):
         return obj, record, "shape keys, weights, constraints or animation"
     if record.get("evaluated") or record.get("remeshed"):
         return obj, record, "evaluated or remeshed export"
+    try:
+        obj.matrix_world.inverted()
+    except ValueError:
+        return obj, record, "non-invertible transform"
     if baseline(obj) != record.get("baseline"):
         return obj, record, "edited since export"
     return obj, record, ""
@@ -301,9 +305,12 @@ def prepare(target, source, record):
     """Only copy positions onto verified topology. Keep all other editable mesh data."""
     matrix = in_local_space(target, source, record)
     old, incoming = target.data, source.data
-    if matrix.to_3x3().determinant() < 0:
+    flipped = matrix.to_3x3().determinant() < 0
+    if flipped:
         incoming.flip_normals()
     if topology(old) != topology(incoming):
+        if flipped:
+            incoming.flip_normals()
         return None
     incoming.transform(matrix)
     coords = bulk(incoming.vertices, "co", 3, "f")
@@ -331,6 +338,13 @@ def restore_previous(obj):
     if BINDING in obj:
         del obj[BINDING]  # restoring locally revokes automatic replacement
     return obj.name
+
+
+def dismiss_review(obj):
+    info = read(obj, RESULT)
+    if info.get("review"):
+        info["review"] = False
+        obj[RESULT] = json.dumps(info)
 
 
 def review_pair(context):
@@ -380,6 +394,7 @@ def apply_review(context):
         raise
     if isinstance(previous, bpy.types.Mesh):
         discard_mesh(previous)
+    dismiss_review(source)
     return target
 
 

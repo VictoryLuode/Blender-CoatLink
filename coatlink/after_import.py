@@ -44,6 +44,7 @@ IMPORT_SHIM = '''\
 # beside import.txt, then deletes it together with the job file.
 HELPER = @HELPER@
 MARKER = @MARKER@
+BATCH = @BATCH@
 
 import time
 
@@ -58,7 +59,8 @@ try:
         source = handle.read()
     namespace = {"__name__": "coatlink_after_import", "__file__": HELPER}
     exec(compile(source, HELPER, "exec"), namespace)
-    namespace["main"]()
+    if not BATCH or namespace["MODEL_STEM"] == "bridge_send_" + BATCH:
+        namespace["main"]()
 except Exception as exc:
     try:
         with open(MARKER, "a", encoding="utf-8", newline="\\n") as handle:
@@ -68,11 +70,12 @@ except Exception as exc:
 '''
 
 
-def import_shim_source(helper_path, marker_path):
+def import_shim_source(helper_path, marker_path, batch=""):
     """The text of the import.py job's own script, with both paths baked in."""
     return (IMPORT_SHIM
             .replace("@HELPER@", repr(helper_path))
-            .replace("@MARKER@", repr(marker_path)))
+            .replace("@MARKER@", repr(marker_path))
+            .replace("@BATCH@", repr(batch)))
 
 
 def documents_folder():

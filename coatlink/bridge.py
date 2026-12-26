@@ -286,9 +286,25 @@ def refresh_diagnostics(context, *, full=False):
         lines.insert(0, "Blender %s, CoatLink %s (%s)" % (
             bpy.app.version_string, ".".join(map(str, bl_info["version"])), build))
         running = applink.is_coat_running()
-        lines.insert(1, "3D-Coat process: " + ("running" if running else "not detected"))
+        process = "unknown" if running is None else "running" if running else "not detected"
+        lines.insert(1, "3D-Coat process: " + process)
         STATE["diagnostics"] = lines
     return lines
+
+
+def review_copies(objects):
+    return [obj for obj in objects if not obj.library and not obj.override_library
+            and geometry.RESULT in obj and geometry.read(obj, geometry.RESULT).get("review")]
+
+
+def refresh_reviews():
+    previous = len(STATE.get("review", ()))
+    STATE["review"] = [obj.name for obj in review_copies(bpy.data.objects)]
+    if previous != len(STATE["review"]) and not bpy.app.background:
+        for window in getattr(bpy.context.window_manager, "windows", ()):
+            for area in getattr(window, "global_areas", ()):
+                if area.type == "TOPBAR":
+                    area.tag_redraw()
 
 
 def replay(context):
@@ -307,7 +323,8 @@ def preview(context, p, objects):
     active = context.view_layer.objects.active
     obj = active if active in objects else objects[0]
     cm = getattr(context.scene.unit_settings, "scale_length", 1) * 100.0
-    lines = ["%d meshes | %s" % (len(objects), "visible" if p.scope == "scene" else "selected"),
+    count = "1 mesh" if len(objects) == 1 else "%d meshes" % len(objects)
+    lines = ["%s | %s" % (count, "visible" if p.scope == "scene" else "selected"),
              "%s: %.4g × %.4g × %.4g cm" % (obj.name[:18], *(value * cm for value in obj.dimensions))]
     info = STATE.get("coat") or {}
     if p.coat_scale:
@@ -373,7 +390,7 @@ def units_factor(info=None):
         scene_scale = float(state.get("scene_scale"))
     except (TypeError, ValueError):
         scene_scale = 1.0
-    if scene_scale <= 0:
+    if not math.isfinite(scene_scale) or scene_scale <= 0:
         scene_scale = 1.0
     return factor * scene_scale, "3D-Coat units=%s" % units
 
@@ -408,7 +425,7 @@ def transfer_scale(context, info=None):
 SELF_DESCRIBING_AXES = ("fbx",)
 
 
-def axis_swap(context, p=None, fmt=None):
+def axis_swap(context, p=None, fmt=None, info=None):
     """True/False/None for the axis convention; None = leave it to the file.
 
     OBJ has no axis metadata, so there the bridge must say which convention the
@@ -425,7 +442,7 @@ def axis_swap(context, p=None, fmt=None):
         return True
     if p.axis_mode == "normal":
         return False
-    reported = applink.coat_state().get("swap_yz")
+    reported = (applink.coat_state() if info is None else info).get("swap_yz")
     return None if reported is None else bool(reported)
 
 
@@ -465,6 +482,7 @@ def send(context):
         with geometry.export_copies(context, objects, job, p) as copies:
             dropped = transfer.export_model(path, SEND_FORMAT, copies, geometry.remeshing(p), overrides)
             geometry.label_export(path, copies, job)
+        inspected = receipts.stamp(path)
         job["version"] = receipts.fingerprint(path)
         receipts.write(receipts.manifest(path), job)
         geometry.bind(context, objects, job, path)
@@ -485,9 +503,14 @@ def send(context):
     STATE["last_send"] = job["time"]
     STATE["last_export_scale"] = "Last export: x%s (%s)" % (_trim(scale), source)
     STATE["last_error"] = ""
+    STATE["panel_message"] = None
     STATE["queued"] = True
     try:
-        published = applink.dispatch(primary)
+        def just_exported(queued, version):
+            if queued == path and version == job["version"] and receipts.stamp(path) == inspected:
+                return True
+            return INBOX.check_send(queued, version)
+        published = applink.dispatch(primary, check=just_exported)
     except (OSError, RuntimeError) as exc:
         _log("queued for retry: %s" % exc)
         published = ""
@@ -514,21 +537,22 @@ def send(context):
     return path
 
 
-def advance_queue(context, take_over=False):
+def advance_queue(context, take_over=False, *, background=False):
     p = prefs(context)
     root = applink.exchange_roots(p.exchange_folder)[0]
     if time.monotonic() - STATE.get("checked", -100) > 15:
         STATE["checked"] = time.monotonic()
         STATE["coat"] = applink.coat_state()
-    path = applink.dispatch(root, take_over=take_over)
+    path = applink.dispatch(root, take_over=take_over, check=INBOX.check_send if background else None)
     STATE["queue_error"] = ""
     target = STATE.get("target") or {}
     if path and path == target.get("file"):
         STATE["queued"] = False
         _set_message("Sent %s - waiting for 3D-Coat" % target["object"])
-    if target.get("file") and STATE["last_send"] > STATE["last_pull"] and not STATE.get("queued"):
-        receipt = receipts.received(target["file"], "3dcoat", target.get("version"))
-        if receipt and STATE["message"].startswith(("Sent ", "Job picked up")):
+    if target.get("file") and target.get("version") and STATE["last_send"] > STATE["last_pull"]:
+        receipt = receipts.received(target["file"], "3dcoat", target["version"])
+        if receipt and STATE["message"].startswith(("Sent ", "Job picked up", "Queued behind ")):
+            STATE["queued"] = False
             _set_message("3D-Coat received %s - waiting for return" % target["object"])
         elif (not receipt and STATE["message"].startswith("Sent ")
               and not os.path.exists(applink.import_txt(root))):
@@ -547,15 +571,16 @@ def reset_session():
     STATE.update(target=None, seen={}, last_send=0., last_pull=0., imported_versions={},
                  message="Ready", log=[], last_error="", queued=False, last_export_scale="",
                  history_root="", diagnostics=[], summary="", review=[], result=[], coat={},
+                 counts=(0, 0, 0), panel_message=None,
                  checked=-100, queue_error="", receipts={})
 
 
-def pull(context, force=False, *, background=False):
+def pull(context, force=False, *, background=False, expected_job=None):
     if PULLING[0]:
         return ["a pull is already running - skipped"]
     PULLING[0] = True
     try:
-        return _pull_once(context, force, background)
+        return _pull_once(context, force, background, expected_job)
     finally:
         PULLING[0] = False
 
@@ -602,8 +627,15 @@ def _already_imported(key, version):
     if known == version or (known and len(known) == 2 and known == version[:2]):
         return True
     # Mirrors of a legacy return carry the same basename, file time AND bytes.
-    return any(os.path.basename(path) == os.path.basename(key) and stamp == version
-               for path, stamp in history.items())
+    # Copies of a batch can have a fresh local timestamp in a second Exchange root.
+    # Reused legacy filenames still need the timestamp as well as the content.
+    batch = receipts.parse_model(key)[1]
+    for path, stamp in history.items():
+        if os.path.basename(path) != os.path.basename(key):
+            continue
+        if stamp == version or (batch and stamp[1:] == version[1:]):
+            return True
+    return False
 
 
 def retry_receipt(context, snapshot, key, messages):
@@ -625,7 +657,7 @@ def retry_receipt(context, snapshot, key, messages):
     return True
 
 
-def _deliver(context, path, force, background, messages):
+def _deliver(context, path, force, background, messages, completed, expected_job):
     key = os.path.normcase(os.path.realpath(path))
     stamp = receipts.stamp(path)
     if background and INBOX.suspended.get(path) == stamp:
@@ -636,6 +668,9 @@ def _deliver(context, path, force, background, messages):
             raise BlockingIOError("file is still being written")
         snapshot = INBOX.fetch(path, not _strip_enabled(), background)
         if snapshot is None:
+            return False
+        if expected_job is not None and not snapshot.matches_job(expected_job):
+            messages.append("Unrelated return left queued: " + os.path.basename(path))
             return False
         stamp = snapshot.stamp
         version = (stamp[0], stamp[1], snapshot.version["sha256"])
@@ -670,8 +705,11 @@ def _deliver(context, path, force, background, messages):
         if not save_history(prefs(context)):
             warning += " - history unavailable"
         names = ", ".join(imported[:3]) + (" ..." if len(imported) > 3 else "")
-        messages.append("Pulled %s from %s (%d objects)%s" % (
-            names, os.path.basename(path), len(imported), warning))
+        message = "Pulled %s from %s (%d objects)%s" % (
+            names, os.path.basename(path), len(imported), warning)
+        messages.append(message)
+        if not warning:
+            completed.add(message)
         return confirmed
     except (BlockingIOError, FileNotFoundError):
         messages.append("Waiting for complete model: " + os.path.basename(path))
@@ -691,14 +729,14 @@ def _deliver(context, path, force, background, messages):
     return False
 
 
-def _pull_once(context, force, background):
+def _pull_once(context, force, background, expected_job):
     p = prefs(context)
     if p is None:
         raise RuntimeError("add-on preferences unavailable")
     roots = applink.exchange_roots(p.exchange_folder)
     load_history(p)
     STATE["last_error"] = ""
-    messages, done = [], {}
+    messages, done, reports, completed = [], {}, [], set()
     folder = applink.app_folder(roots[0])
     signals = [s for s in applink.signal_files(roots) if os.path.isfile(s) and not os.path.islink(s)]
     if not signals and not force:
@@ -717,6 +755,10 @@ def _pull_once(context, force, background):
                 if not paths or not receipts.matches(signal, expected):
                     continue
             except OSError:
+                continue
+            if expected_job is not None and (len(paths) != 1
+                                             or receipts.parse_model(paths[0])[0] not in ("return", "back")):
+                messages.append("Unrelated notification left queued")
                 continue
             complete = True
             for path in paths:
@@ -738,7 +780,11 @@ def _pull_once(context, force, background):
                     continue
                 if path not in done:
                     try:
-                        done[path] = _deliver(context, path, force, background, messages)
+                        previous = INBOX.last
+                        done[path] = _deliver(context, path, force, background, messages,
+                                              completed, expected_job)
+                        if INBOX.last is not previous:
+                            reports.append((STATE["counts"], STATE["result"]))
                     except OSError as exc:
                         messages.append("Waiting for %s: %s" % (os.path.basename(path), exc))
                         done[path] = False
@@ -748,10 +794,18 @@ def _pull_once(context, force, background):
         for path in set(INBOX.jobs) | set(INBOX.observed):
             if path not in done:
                 INBOX.cancel(path)
+    if len(reports) > 1:
+        _summarize(tuple(map(sum, zip(*(counts for counts, _ in reports)))))
+        STATE["result"] = [line for _, lines in reports for line in lines]
     if messages:
-        text = STATE["last_error"] or messages[-1]
+        # A later success must not hide an earlier warning from another signal.
+        text = STATE["last_error"] or next((m for m in reversed(messages) if m not in completed), messages[-1])
         if not background or text != STATE.get("message"):
             _set_message(text)
+            # A complete pull already has a summary and per-object details. Keep
+            # the full filenames in the log, and never hide a warning or error.
+            if text in completed:
+                STATE["panel_message"] = ""
             for message in messages:
                 _log("pull: " + message)
     return messages
@@ -775,6 +829,11 @@ def _send_objects(context, whole_scene=False):
     raise RuntimeError("Select a mesh or choose Visible objects")
 
 
+def _summarize(counts):
+    STATE["counts"] = counts
+    STATE["summary"] = "%d updated, %d new, %d to review" % counts
+
+
 def _import_and_link(context, path, snapshot=None, replay=False):
     """Stage and validate a whole return before committing any original data."""
     if snapshot is None:
@@ -790,10 +849,15 @@ def _import_and_link(context, path, snapshot=None, replay=False):
     if not transfer.ensure_module(fmt):
         raise RuntimeError(transfer.missing_reason(fmt) or "Importer unavailable")
     options = snapshot.settings
-    swap = options["swap"] if "swap" in options else axis_swap(context, fmt=fmt)
+    info = options.get("coat")
+    if not isinstance(info, dict) or not info:
+        info = None
+    match = getattr(p, "match_scale", True)
+    conversion = receipts.valid_conversion(options)
+    swap = options["swap"] if conversion else axis_swap(context, fmt=fmt, info=info)
     overrides = transfer.axis_overrides(fmt, "import", swap)
-    factor = (options.get("scale") if getattr(p, "match_scale", True) else None) or transfer_scale(context)[0]
-    if not isinstance(factor, (float, int)) or not math.isfinite(factor) or factor <= 0:
+    factor = options["scale"] if match and conversion else transfer_scale(context, info=info if match else None)[0]
+    if not math.isfinite(factor) or factor <= 0:
         raise ValueError("Invalid transfer scale")
     if fmt not in SELF_DESCRIBING_AXES:
         overrides["global_scale"] = 1.0 / factor
@@ -824,6 +888,20 @@ def _import_and_link(context, path, snapshot=None, replay=False):
         if not arriving:
             raise ValueError("the import produced nothing we can see")
         context.view_layer.update()
+        owners = [snapshot.owners.get(alias, {}) for obj, alias in arriving]
+        conversions = set()
+        # The OBJ importer applies one conversion to the entire file. A sculpt
+        # scene may contain volumes from jobs with different units and up axes.
+        for (obj, _), owner in zip(arriving, owners):
+            scale = owner["scale"] if owner and match else factor
+            swapped = owner.get("swap", swap)
+            conversions.add((scale, bool(swapped)))
+            if scale != factor or bool(swapped) != bool(swap):
+                angle = (bool(swap) - bool(swapped)) * math.pi / 2
+                adjust = Matrix.Rotation(angle, 4, "X") @ Matrix.Scale(factor / scale, 4)
+                obj.matrix_world = adjust @ obj.matrix_world
+        if conversions != {(factor, bool(swap))}:
+            context.view_layer.update()
         if at_cursor:
             points = [obj.matrix_world @ Vector(c) for obj, _ in arriving for c in obj.bound_box]
             centre = Vector([(min(v[i] for v in points) + max(v[i] for v in points)) / 2 for i in range(3)])
@@ -834,7 +912,6 @@ def _import_and_link(context, path, snapshot=None, replay=False):
             context.view_layer.update()
 
         targets = geometry.index(context)[0] if replace and snapshot.owners else {}
-        owners = [snapshot.owners.get(alias, {}) for obj, alias in arriving]
         counts = Counter(owner.get("id") for owner in owners)
         placements, names, notes = [], [], []
         conflicts = 0
@@ -864,8 +941,9 @@ def _import_and_link(context, path, snapshot=None, replay=False):
             obj.name = record.get("name") or alias
             obj[LINK_KEY] = path
             obj[SOURCE_KEY] = alias
-            obj[geometry.RESULT] = json.dumps({"reason": reason, "alias": alias,
-                                               "owner": owner.get("id", "")})
+            obj[geometry.RESULT] = json.dumps({"reason": reason, "alias": alias, "review": replace,
+                                               "owner": owner.get("id", ""),
+                                               "batch": owner.get("batch", "")})
             placements.append((obj, alias))
             notes.append("%s: new, %d vertices (%s)" % (obj.name, len(obj.data.vertices), reason))
             names.append("%s (%s)" % (obj.name, reason))
@@ -890,10 +968,13 @@ def _import_and_link(context, path, snapshot=None, replay=False):
         for mat in list(bpy.data.materials):
             if geometry.session_id(mat) not in materials and not mat.users:
                 bpy.data.materials.remove(mat)
-    STATE["summary"] = "%d updated, %d new, %d to review" % (
-        len(changes.pending), len(placements), conflicts)
-    STATE["review"] = [obj.name for obj, _ in placements] if conflicts else []
-    STATE["result"] = notes + ["Import scale x%s" % _trim(1.0 / factor)]
+    _summarize((len(changes.pending), len(placements), conflicts))
+    refresh_reviews()
+    if len(conversions) > 1:
+        notes.append("Applied units and axes from %d source settings" % len(conversions))
+    else:
+        notes.append("Import scale x%s" % _trim(1.0 / next(iter(conversions))[0]))
+    STATE["result"] = notes
     return names
 
 
@@ -1172,6 +1253,7 @@ def _is_ours(path, roots):
 
 def _set_message(text):
     STATE["message"] = text
+    STATE["panel_message"] = None
     scene = getattr(bpy.context, "scene", None)
     if scene is not None and hasattr(scene, "coatlink_status"):
         try:

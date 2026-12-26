@@ -31,7 +31,7 @@ def poll(force=False):
         if context.scene is None or context.mode != "OBJECT":
             return INTERVAL
         try:
-            bridge.advance_queue(context)
+            bridge.advance_queue(context, background=not force)
         except (OSError, RuntimeError) as exc:
             message = "Queue paused: %s" % exc
             if message != bridge.STATE.get("queue_error"):
@@ -40,8 +40,8 @@ def poll(force=False):
                 bridge._set_message(message)
         if p.auto_pull:
             bridge.pull(context, background=not force)
-            if not force and bridge.INBOX.jobs:
-                return 0.25
+        if not force and (bridge.INBOX.jobs or (bridge.INBOX.outbound and not bridge.INBOX.outbound[1].done())):
+            return 0.25
     except Exception:  # a broken poll must never kill the timer
         traceback.print_exc()
     return INTERVAL
@@ -54,7 +54,15 @@ def _clear_state(_):
     bridge.geometry.EPOCH = bridge.receipts.identifier()
 
 
+@bpy.app.handlers.persistent
+def _refresh_reviews(*_):
+    bridge.refresh_reviews()
+
+
 def start():
+    for handlers in (bpy.app.handlers.load_post, bpy.app.handlers.undo_post, bpy.app.handlers.redo_post):
+        if _refresh_reviews not in handlers:
+            handlers.append(_refresh_reviews)
     if _clear_state not in bpy.app.handlers.load_pre:
         bpy.app.handlers.load_pre.append(_clear_state)
     if not bpy.app.timers.is_registered(poll):
@@ -62,6 +70,9 @@ def start():
 
 
 def stop():
+    for handlers in (bpy.app.handlers.load_post, bpy.app.handlers.undo_post, bpy.app.handlers.redo_post):
+        if _refresh_reviews in handlers:
+            handlers.remove(_refresh_reviews)
     if _clear_state in bpy.app.handlers.load_pre:
         bpy.app.handlers.load_pre.remove(_clear_state)
     bridge.reset_session()

@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import math
 import os
 import re
 import tempfile
@@ -22,6 +23,29 @@ def identifier():
 
 def valid_id(value):
     return isinstance(value, str) and ID.fullmatch(value) is not None
+
+
+def valid_version(data):
+    return (isinstance(data, dict) and type(data.get("mtime_ns")) is int
+            and type(data.get("size")) is int and data["size"] > 0
+            and isinstance(data.get("sha256"), str)
+            and re.fullmatch(r"[0-9a-f]{64}", data["sha256"]) is not None)
+
+
+def valid_conversion(data):
+    if not isinstance(data, dict):
+        return False
+    scale, swap = data.get("scale"), data.get("swap")
+    try:
+        return (type(scale) in (float, int) and math.isfinite(scale) and scale > 0
+                and "swap" in data and (swap is None or isinstance(swap, bool)))
+    except OverflowError:
+        return False
+
+
+def valid_owner(data):
+    return valid_conversion(data) and all(
+        valid_id(data.get(key)) for key in ("project", "scene", "batch", "id"))
 
 
 def manifest(path):
@@ -173,7 +197,9 @@ def acknowledge(path, receiver, version, names, *, verified=False):
 
 def received(path, receiver, expected=None):
     data = load(os.fspath(path) + ".receipt.json")
-    if data.get("receiver") != receiver or not data.get("objects"):
+    names = data.get("objects")
+    if (data.get("receiver") != receiver or not isinstance(names, list) or not names
+            or any(not isinstance(name, str) or not name for name in names)):
         return None
     try:
         if expected is None:
@@ -193,6 +219,7 @@ def read_job(path):
     data = load(manifest(path))
     objects = data.get("objects")
     if (data.get("id") != batch or data.get("direction") != "to_coat"
+            or not valid_version(data.get("version")) or not valid_conversion(data)
             or not valid_id(data.get("project")) or not valid_id(data.get("scene"))
             or not isinstance(objects, list) or not objects):
         return {}

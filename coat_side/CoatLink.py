@@ -77,19 +77,25 @@ class CoatLinkExtension(cPy.cCore.cExtension):
             import CoatLinkLib
             added = CoatLinkLib.ensure_launcher()
             self._menu_attempts = 1
-            CoatLinkLib.coat_settings_info()
-            _log("%s onStartup (%s)" % (
-                EXTENSION_NAME, "wrote " + ", ".join(added) if added else "files current"))
+            state = CoatLinkLib.coat_settings_info()
+            if state.get("menu"):
+                self._menu_attempts = 3
+            _log("%s onStartup (%s, menu %s)" % (
+                EXTENSION_NAME, "wrote " + ", ".join(added) if added else "no files changed",
+                "confirmed" if state.get("menu") else "unconfirmed"))
         except Exception:
             _log("%s onStartup failed" % EXTENSION_NAME, exc=True)
 
-    def _refresh(self, retry=False):
+    def _refresh(self, retry=False, new_scene=False):
         try:
             import CoatLinkLib as lib
+            if new_scene:
+                lib._PENDING_RECEIPTS.clear()
             if retry and self._menu_attempts < 3 and not lib._menu_present(lib.MENU_ID):
                 self._menu_attempts += 1
                 lib.register_menu_item()
-            lib.coat_settings_info()
+            if lib.coat_settings_info().get("menu"):
+                self._menu_attempts = 3
         except Exception:
             _log("Could not refresh CoatLink settings", exc=True)
 
@@ -101,7 +107,7 @@ class CoatLinkExtension(cPy.cCore.cExtension):
             self._refresh(retry=True)
 
     def onNew(self):
-        self._refresh()
+        self._refresh(new_scene=True)
 
     def afterSettings(self):
         self._refresh()

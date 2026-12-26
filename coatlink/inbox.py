@@ -2,6 +2,7 @@
 """Immutable return snapshots. The worker only touches files, never Blender data."""
 
 from concurrent.futures import ThreadPoolExecutor
+import math
 import os
 import tempfile
 import time
@@ -9,48 +10,85 @@ import time
 from . import receipts
 
 
-def _material_library(source, line, directory):
-    # Only local numeric material properties. The bridge never reads maps or
-    # follows a path into another application or an artist's project folder.
-    name = os.fsdecode(line[7:].strip())
-    path = os.path.join(os.path.dirname(source), name)
+def _stamp(path):
+    try:
+        return receipts.stamp(path)
+    except FileNotFoundError:
+        return None
+
+
+def _material_library(source, raw_name, directory, track, index):
+    name = os.fsdecode(raw_name.strip())
     if (not name or os.path.basename(name) != name or "/" in name or "\\" in name
-            or not name.lower().endswith(".mtl") or not os.path.isfile(path)
-            or os.path.islink(path)):
+            or ":" in name or "\0" in name or not name.lower().endswith(".mtl")):
         return b""
-    with open(path, "rb") as src, open(os.path.join(directory, "model.mtl"), "wb") as dst:
+    path = os.path.join(os.path.dirname(source), name)
+    if not track(path) or not os.path.isfile(path) or os.path.islink(path):
+        return b""
+    dest = "model_%d.mtl" % index
+    fields = {b"Kd": 3, b"Ks": 3, b"Ka": 3, b"Ns": 1, b"Pr": 1, b"Pm": 1, b"d": 1}
+    with open(path, "rb") as src, open(os.path.join(directory, dest), "wb") as dst:
         for entry in src:
-            if entry.startswith((b"newmtl ", b"Kd ", b"Ks ", b"Ka ", b"Ns ", b"Pr ", b"Pm ", b"d ")):
-                dst.write(entry)
-    return b"mtllib model.mtl\n"
+            words = entry.removeprefix(b"\xef\xbb\xbf").partition(b"#")[0].split()
+            if len(words) < 2:
+                continue
+            if words[0] != b"newmtl":
+                if fields.get(words[0]) != len(words) - 1:
+                    continue
+                try:
+                    if not all(math.isfinite(float(value)) for value in words[1:]):
+                        continue
+                except ValueError:
+                    continue
+            dst.write(b" ".join(words) + b"\n")
+    return b"mtllib " + dest.encode("ascii") + b"\n"
 
 
-def _normalise_obj(raw, path, source, materials):
-    """Namespace incoming names before Blender can suffix or truncate them."""
+def _normalise_obj(raw, path, source, materials, track):
+    """Namespace names and give the importer access only to local numeric material data."""
     names = {}
+    libraries = 0
     prefix = "CL_" + receipts.identifier() + "_"
     with open(raw, "rb") as src, open(path, "wb") as dst:
         for line in src:
-            if line.startswith((b"o ", b"g ")):
-                label = line[2:].strip().decode("utf-8", "replace")
-                if label:
+            line = line.removeprefix(b"\xef\xbb\xbf").lstrip()
+            if line.startswith((b"o", b"g", b"m", b"u")):
+                parts = line.split(None, 1)
+                key, value = parts[0], parts[1].strip() if len(parts) > 1 else b""
+                if key in (b"o", b"g") and value:
                     token = prefix + str(len(names))
-                    names[token] = label
-                    line = line[:2] + token.encode() + b"\n"
-            elif line.startswith(b"mtllib "):
-                line = _material_library(source, line, os.path.dirname(path)) if materials else b""
-            elif not materials and line.startswith(b"usemtl "):
-                continue
+                    names[token] = value.decode("utf-8", "replace")
+                    line = key + b" " + token.encode() + b"\n"
+                elif key == b"mtllib":
+                    if not materials:
+                        continue
+                    libraries += 1
+                    line = _material_library(source, value, os.path.dirname(path), track, libraries)
+                elif key == b"usemtl":
+                    if not materials or not value:
+                        continue
+                    line = b"usemtl " + value + b"\n"
             dst.write(line)
     return names
 
 
 class Snapshot:
     def __init__(self, path, materials):
-        self.original = path
         self.folder = tempfile.TemporaryDirectory(prefix="CoatLink-return-")
+        try:
+            self._stage(os.fspath(path), materials)
+        except Exception:
+            self.close()
+            raise
+
+    def _track(self, path):
+        return self.inputs.setdefault(path, _stamp(path))
+
+    def _stage(self, path, materials):
+        self.original = path
+        self.inputs = {}
         self.path = os.path.join(self.folder.name, "model" + os.path.splitext(path)[1])
-        self.stamp = receipts.stamp(path)
+        self.stamp = self._track(path)
         self.labels = {}
         self.owners = {}
         self.settings = {}
@@ -61,36 +99,61 @@ class Snapshot:
         with open(raw, "wb") as out:
             self.version = receipts.fingerprint(path, out)
         if raw != self.path:
-            self.labels = _normalise_obj(raw, self.path, path, materials)
+            self.labels = _normalise_obj(raw, self.path, path, materials, self._track)
             receipts.discard(raw)
         directory = os.path.dirname(path)
         if self.direction == "send":
             raise ValueError("this file is a Blender export")
         if self.direction == "back":
-            job = receipts.read_job(receipts.model(directory, "send", self.batch))
+            sent = receipts.model(directory, "send", self.batch)
+            self._track(receipts.manifest(sent))
+            job = receipts.read_job(sent)
             if job:
                 self.settings = job
                 for row in job["objects"]:
                     self.owners[row["alias"]] = dict(row, project=job["project"],
-                                                     scene=job["scene"], batch=job["id"])
+                                                     scene=job["scene"], batch=job["id"],
+                                                     scale=job["scale"], swap=job["swap"])
         elif self.direction == "return":
+            self._track(receipts.manifest(path))
             record = receipts.load(receipts.manifest(path))
+            published = record.get("version")
             if (record.get("direction") != "to_blender" or record.get("id") != self.batch
-                    or record.get("version") != self.version):
+                    or not isinstance(published, dict)
+                    or any(published.get(k) != self.version[k] for k in ("size", "sha256"))):
                 raise BlockingIOError("waiting for a matching return record")
-            self.owners = record.get("owners") or {}
-            self.settings = record.get("settings") or {}
+            owners = record.get("owners")
+            if isinstance(owners, dict):
+                self.owners = {name: owner for name, owner in owners.items()
+                               if receipts.valid_owner(owner)}
+            settings = record.get("settings")
+            self.settings = settings if isinstance(settings, dict) else {}
             if materials:
                 self.shaders = record.get("shaders") or {}
         elif materials:
-            old = receipts.load(os.path.join(directory, "shaders.json"))
+            shader_file = os.path.join(directory, "shaders.json")
+            self._track(shader_file)
+            old = receipts.load(shader_file)
             if not old.get("model") or old.get("model") == os.path.basename(path):
                 self.shaders = old.get("nodes") or {}
         if not self.unchanged():
             raise BlockingIOError("model changed during staging")
 
+    def matches_job(self, job):
+        """Only accept a complete return of this source batch."""
+        if self.direction not in ("return", "back") or not self.owners:
+            return False
+        expected = {item["id"] for item in job["objects"]}
+        labels = list(self.labels.values())
+        if len(labels) != len(expected) or set(labels) != set(self.owners):
+            return False
+        for owner in self.owners.values():
+            if owner["batch"] != job["id"] or any(owner[k] != job[k] for k in ("project", "scene")):
+                return False
+        return expected == {owner["id"] for owner in self.owners.values()}
+
     def unchanged(self):
-        return self.stamp == receipts.stamp(self.original)
+        return all(_stamp(path) == stamp for path, stamp in self.inputs.items())
 
     def close(self):
         self.folder.cleanup()
@@ -105,6 +168,32 @@ class Inbox:
         self.executor = None
         self.last = None
         self.suspended = {}
+        self.outbound = None
+
+    def _submit(self, function, *args):
+        if not self.executor:
+            self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="CoatLink")
+        return self.executor.submit(function, *args)
+
+    def check_send(self, path, version):
+        """A timer must not re-read a large queued OBJ on Blender's main thread."""
+        key = path, version, receipts.stamp(path)
+        if not self.outbound or self.outbound[0] != key:
+            if self.outbound:
+                self.outbound[1].cancel()
+            self.outbound = (key, self._submit(receipts.matches, path, version))
+            return None
+        future = self.outbound[1]
+        if not future.done():
+            return None
+        try:
+            result = future.result()
+        except Exception:
+            self.outbound = None
+            raise
+        if result:
+            self.outbound = None
+        return result
 
     def fetch(self, path, materials, background):
         if not background:
@@ -119,9 +208,7 @@ class Inbox:
         if future is None:
             if self.jobs:
                 return None
-            if not self.executor:
-                self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="CoatLink")
-            self.jobs[path] = self.executor.submit(Snapshot, path, materials)
+            self.jobs[path] = self._submit(Snapshot, path, materials)
             return None
         if not future.done():
             return None
@@ -144,6 +231,9 @@ class Inbox:
     def clear(self):
         for path in list(self.jobs):
             self.cancel(path)
+        if self.outbound:
+            self.outbound[1].cancel()
+            self.outbound = None
         if self.executor:
             self.executor.shutdown(wait=False, cancel_futures=True)
             self.executor = None

@@ -595,7 +595,7 @@ def main():
         bridge.subprocess.run = original_run
     check("and Copy details still carries it",
           clipboard_calls
-          and panel.ModeLabel in clipboard_calls[0][1]["input"].decode("utf-16"),
+          and panel.ModeLabel in clipboard_calls[0][1]["input"].decode("utf-8" if sys.platform == "darwin" else "utf-16"),
           panel.ModeLabel)
     surface_a.select()
     surface_b.select()

@@ -174,6 +174,13 @@ def main():
     CoatLinkMenu.write_tools_xml()
     check("custom room sections survive migration and reload", tool_path.read_bytes() == custom
           and not CoatLinkMenu.write_tools_xml() and tool_path.read_bytes() == custom)
+    removed, saved = CoatLinkMenu.remove_buttons()
+    check("custom layout saved before removing buttons",
+          "CoatLinkTools.xml" in removed and saved == ["CoatLinkTools.xml.bak"]
+          and not tool_path.exists() and (tool_path.parent / saved[0]).read_bytes() == custom)
+    CoatLinkMenu.write_tools_xml()
+    check("a generated layout needs no extra backup", not CoatLinkMenu.remove_buttons()[1])
+    CoatLinkMenu.write_tools_xml()
     check("it declares every button in both rooms", len(entries) == 6, len(entries))
     ids = [entry.findtext("MenuItem") for entry in entries]
     rooms = sorted({entry.findtext("inRoom") for entry in entries})

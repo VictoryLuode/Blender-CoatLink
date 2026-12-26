@@ -87,4 +87,14 @@ with tempfile.TemporaryDirectory() as tmp:
     heavy = Node("bridge", root, 8)
     assert lib.flatten_imported_group(heavy) == [] and not heavy.deleted
 
+    # A host unable to report the wrapper's face count cannot prove it is disposable.
+    unknown_path, _ = send(folder)
+    unknown = Node(unknown_path.stem, root, 0)
+    unknown.Volume = lambda: None
+    protected = Node("Hull", unknown)
+    assert lib.finish_automatic(str(unknown_path)) == 0
+    assert lib.flatten_imported_group(unknown) == []
+    assert protected.parent() == unknown and not unknown.deleted
+    assert not receipts.received(unknown_path, "3dcoat")
+
 print("APPLink IMPORT CALLBACK, DUPLICATE AND VOXEL CHECKS PASSED")
